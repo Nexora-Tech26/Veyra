@@ -7,14 +7,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools xorriso
       - run: cargo check --locked --release --target x86_64-unknown-uefi
       - run: ./boot.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/upload-artifact@v6
         with:
           name: Veyra-Part00001-AMD64
+          if-no-files-found: error
           path: |
             out/*.iso
             out/SHA256SUMS
