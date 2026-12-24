@@ -1,0 +1,22 @@
+name: AMD64 UEFI boot
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools xorriso
+      - run: cargo check --locked --release --target x86_64-unknown-uefi
+      - run: ./boot.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Veyra-Part00001-AMD64
+          path: |
+            out/*.iso
+            out/SHA256SUMS
+            out/*.EFI
+            out/serial.log

@@ -1,0 +1,1 @@
+Run ./boot.sh. The test watches the guest serial file for a complete VEYRA_KERNEL_BOOT_OK line, rejects panic and boot errors, and stops QEMU after success or about 30 seconds. Panic handling has not been fault-tested.
