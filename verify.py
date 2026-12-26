@@ -39,4 +39,4 @@ assert re.search(r'\[INFO\] \[descriptor\] CS=.* CPL=0', log)
 
 assert "Installed 256 fatal vector handlers" in log
 
-assert "bytes=16384 TSS size=104 active=false" in log
+assert "bytes=16384 TSS size=104 active=true" in log
