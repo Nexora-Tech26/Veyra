@@ -1357,3 +1357,23 @@ pub unsafe fn install() {
     };
     asm!("lidt [{}]",in(reg)&idtr,options(nostack));
 }
+
+#[repr(C, align(16))]
+struct EmergencyStack([u8; 16384]);
+static mut EMERGENCY_STACK: EmergencyStack = EmergencyStack([0; 16384]);
+#[repr(C, packed)]
+struct TaskState {
+    reserved0: u32,
+    rsp: [u64; 3],
+    reserved1: u64,
+    ist: [u64; 7],
+    reserved2: u64,
+    reserved3: u16,
+    iomap: u16,
+}
+pub fn stack_info() {
+    let base = core::ptr::addr_of!(EMERGENCY_STACK) as u64;
+    let top = base + 16384;
+    log(crate::Info,"stack",format_args!("emergency base={:#x} top={:#x} bytes=16384 TSS size={} active=false",base,top,core::mem::size_of::<TaskState>()));
+}
+const _: [();104] = [();core::mem::size_of::<TaskState>()];
