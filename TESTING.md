@@ -5,3 +5,4 @@ Run rustc --edition 2021 --test src/logger.rs -o /tmp/log-tests && /tmp/log-test
 Run ./boot.sh, then ./boot.sh --test-panic, ./boot.sh --test-ud and ./boot.sh --test-bp. Each negative test requires the corresponding serial report and screen regions. Temporary test images are deleted, leaving PNG and log evidence in out/.
 After the default 256 MiB ./boot.sh run, use bash memory-test.sh to compare free page counts with 512 MiB. The normal log and PNG remain the 256 MiB results.
 Run rustc --edition 2021 --test src/screen.rs -o /tmp/screen-tests && /tmp/screen-tests. The normal QEMU test samples three disc centers and their surrounding background.
+Part 00008 tests printable ASCII coverage, scaled multiline layout, wrapping, fallback and edge clipping in the screen test suite.

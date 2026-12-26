@@ -5,3 +5,4 @@ Part 00004: allocation-free serial diagnostics with severity, source and thresho
 Part 00005: Rust panic screen and fatal AMD64 breakpoint and invalid opcode handlers.
 Part 00006: sorted UEFI memory map, nonfree page categories, largest contiguous range and RAM scaling test.
 Part 00007: GOP format validation, 16/32-bit mask support, clipped rectangles, discs and color probes.
+Part 00008: printable ASCII bitmap glyphs, scaling, character wrapping and bounded multiline diagnostics.

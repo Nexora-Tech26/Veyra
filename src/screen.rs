@@ -176,7 +176,28 @@ impl Screen {
         }
     }
     fn line(self, x: usize, y: usize, s: usize, c: u32, args: fmt::Arguments) {
-        let _ = Text(self, x, y, s, c).write_fmt(args);
+        self.text(x, y, s, c, 1, args);
+    }
+    fn text(self, x: usize, y: usize, s: usize, c: u32, rows: usize, args: fmt::Arguments) {
+        if s == 0 || s > self.w / 5 || s > self.h / 7 {
+            return;
+        }
+        let cols = (self.w.saturating_sub(x) + s) / (6 * s);
+        let rows = rows.min((self.h.saturating_sub(y) + 2 * s) / (9 * s));
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        let _ = Text {
+            screen: self,
+            start: x,
+            y,
+            scale: s,
+            color: c,
+            col: 0,
+            cols,
+            rows,
+        }
+        .write_fmt(args);
     }
     pub fn draw(self, cpu: &str, mib: u64, entries: usize, largest: u64) {
         let s = (self.w / 320).min(self.h / 200).min(4);
@@ -190,13 +211,13 @@ impl Screen {
             y + 26 * s,
             s,
             DIM,
-            format_args!("KERNEL / 00007"),
+            format_args!("Kernel / 00008"),
         );
         for (row, msg) in [
             "AMD64  /  UEFI 64",
-            "BOOT INFO V1 VALID",
-            "FRAMEBUFFER READY",
-            "BOOT TEST COMPLETE",
+            "BootInfo v1 valid",
+            "Framebuffer ready",
+            "Boot test complete",
         ]
         .iter()
         .enumerate()
@@ -210,7 +231,7 @@ impl Screen {
             y + 66 * s,
             s,
             DIM,
-            format_args!("CPU {}  /  {} MIB FREE", cpu, mib),
+            format_args!("CPU: {}  /  {} MiB free", cpu, mib),
         );
         self.line(
             x,
@@ -218,7 +239,7 @@ impl Screen {
             s,
             DIM,
             format_args!(
-                "DISPLAY {} X {}  /  MAP {} ENTRIES",
+                "Display: {} x {}  /  {} map entries",
                 self.w, self.h, entries
             ),
         );
@@ -227,14 +248,14 @@ impl Screen {
             y + 104 * s,
             s,
             MINT,
-            format_args!("LARGEST {} MIB", largest),
+            format_args!("Largest: {} MiB", largest),
         );
         self.line(
             x + 135 * s,
             y + 121 * s,
             s,
             DIM,
-            format_args!("{} / PITCH {}", self.pixels.label, self.stride),
+            format_args!("{} / pitch {}", self.pixels.label, self.stride),
         );
         for (i, color) in [0xff626a, 0x57e6bf, 0x629fff].into_iter().enumerate() {
             self.disc(x + (238 + 14 * i) * s, y + 24 * s, (4 * s) as u16, color);
@@ -247,17 +268,17 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("VEYRA / 00007"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Veyra / 00008"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
-        self.line(x, y + 65 * s, s, 0xff727c, reason);
-        self.line(x, y + 84 * s, s, WHITE, location);
+        self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
+        self.text(x, y + 84 * s, s, WHITE, 2, location);
         self.rect(x, y + 110 * s, 272 * s, s, 0x513143);
         self.line(
             x,
             y + 128 * s,
             s,
             DIM,
-            format_args!("SYSTEM HALTED / SEE COM1 FOR DETAILS"),
+            format_args!("System halted. See COM1 for details."),
         );
     }
     pub fn error(self, msg: &str) {
@@ -265,36 +286,129 @@ impl Screen {
         self.line(12, 14, 2, WHITE, format_args!("{}", msg));
     }
 }
-struct Text(Screen, usize, usize, usize, u32);
+struct Text {
+    screen: Screen,
+    start: usize,
+    y: usize,
+    scale: usize,
+    color: u32,
+    col: usize,
+    cols: usize,
+    rows: usize,
+}
+impl Text {
+    fn newline(&mut self) {
+        self.col = 0;
+        self.rows = self.rows.saturating_sub(1);
+        self.y = self.y.saturating_add(9 * self.scale);
+    }
+}
 impl Write for Text {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        for b in text.bytes() {
-            let idx = match b.to_ascii_uppercase() {
-                b'A'..=b'Z' => (b.to_ascii_uppercase() - 65) as usize,
-                b'0'..=b'9' => 26 + (b - 48) as usize,
-                b'/' => 36,
-                b'.' => 38,
-                b':' => 39,
-                b'-' => 40,
-                b'_' => 41,
-                _ => 37,
-            };
-            for (j, row) in FONT[idx].iter().enumerate() {
+        for ch in text.chars() {
+            if self.rows == 0 {
+                return Err(fmt::Error);
+            }
+            match ch {
+                '\n' => {
+                    self.newline();
+                    continue;
+                }
+                '\r' => {
+                    self.col = 0;
+                    continue;
+                }
+                '\t' => {
+                    self.col = (self.col / 4 + 1) * 4;
+                    continue;
+                }
+                _ => {}
+            }
+            if self.col >= self.cols {
+                self.newline();
+            }
+            if self.rows == 0 {
+                return Err(fmt::Error);
+            }
+            let s = self.scale;
+            let x = self.start + self.col * 6 * s;
+            for (j, row) in glyph(ch).iter().enumerate() {
                 for k in 0..5 {
                     if row & (16 >> k) != 0 {
-                        self.0.rect(
-                            self.1 + k * self.3,
-                            self.2 + j * self.3,
-                            self.3,
-                            self.3,
-                            self.4,
-                        )
+                        self.screen
+                            .rect(x + k * s, self.y + j * s, s, s, self.color);
                     }
                 }
             }
-            self.1 += 6 * self.3;
+            self.col += 1;
         }
         Ok(())
+    }
+}
+fn glyph(c: char) -> [u8; 7] {
+    match c {
+        'A'..='Z' => FONT[c as usize - 65],
+        '0'..='9' => FONT[26 + c as usize - 48],
+        '/' => FONT[36],
+        ' ' => FONT[37],
+        '.' => FONT[38],
+        ':' => FONT[39],
+        '-' => FONT[40],
+        '_' => FONT[41],
+        'a' => [0, 0, 14, 1, 15, 17, 15],
+        'b' => [16, 16, 30, 17, 17, 17, 30],
+        'c' => [0, 0, 15, 16, 16, 16, 15],
+        'd' => [1, 1, 15, 17, 17, 17, 15],
+        'e' => [0, 0, 14, 17, 31, 16, 14],
+        'f' => [6, 9, 8, 28, 8, 8, 8],
+        'g' => [0, 15, 17, 17, 15, 1, 14],
+        'h' => [16, 16, 30, 17, 17, 17, 17],
+        'i' => [4, 0, 12, 4, 4, 4, 14],
+        'j' => [2, 0, 6, 2, 2, 18, 12],
+        'k' => [16, 16, 18, 20, 24, 20, 18],
+        'l' => [12, 4, 4, 4, 4, 4, 14],
+        'm' => [0, 0, 26, 21, 21, 21, 21],
+        'n' => [0, 0, 30, 17, 17, 17, 17],
+        'o' => [0, 0, 14, 17, 17, 17, 14],
+        'p' => [0, 30, 17, 17, 30, 16, 16],
+        'q' => [0, 15, 17, 17, 15, 1, 1],
+        'r' => [0, 0, 22, 25, 16, 16, 16],
+        's' => [0, 0, 15, 16, 14, 1, 30],
+        't' => [8, 8, 28, 8, 8, 9, 6],
+        'u' => [0, 0, 17, 17, 17, 19, 13],
+        'v' => [0, 0, 17, 17, 17, 10, 4],
+        'w' => [0, 0, 17, 17, 21, 21, 10],
+        'x' => [0, 0, 17, 10, 4, 10, 17],
+        'y' => [0, 17, 17, 17, 15, 1, 14],
+        'z' => [0, 0, 31, 2, 4, 8, 31],
+        '!' => [4, 4, 4, 4, 4, 0, 4],
+        '"' => [10, 10, 10, 0, 0, 0, 0],
+        '#' => [10, 10, 31, 10, 31, 10, 10],
+        '$' => [4, 15, 20, 14, 5, 30, 4],
+        '%' => [24, 25, 2, 4, 8, 19, 3],
+        '&' => [12, 18, 20, 8, 21, 18, 13],
+        '\'' => [4, 4, 8, 0, 0, 0, 0],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
+        '*' => [0, 4, 21, 14, 21, 4, 0],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        ',' => [0, 0, 0, 0, 6, 4, 8],
+        ';' => [0, 4, 4, 0, 6, 4, 8],
+        '<' => [2, 4, 8, 16, 8, 4, 2],
+        '=' => [0, 0, 31, 0, 31, 0, 0],
+        '>' => [8, 4, 2, 1, 2, 4, 8],
+        '?' => [14, 17, 1, 2, 4, 0, 4],
+        '@' => [14, 17, 23, 21, 23, 16, 14],
+        '[' => [14, 8, 8, 8, 8, 8, 14],
+        ']' => [14, 2, 2, 2, 2, 2, 14],
+        '\\' => [16, 16, 8, 4, 2, 1, 1],
+        '^' => [4, 10, 17, 0, 0, 0, 0],
+        '`' => [8, 4, 2, 0, 0, 0, 0],
+        '{' => [3, 4, 4, 8, 4, 4, 3],
+        '}' => [24, 4, 4, 2, 4, 4, 24],
+        '|' => [4; 7],
+        '~' => [0, 0, 9, 22, 0, 0, 0],
+        _ => [31, 17, 21, 17, 21, 17, 31],
     }
 }
 const FONT: [[u8; 7]; 42] = [
@@ -425,5 +539,51 @@ mod tests {
             .chunks_exact(323)
             .all(|row| row[320..] == [0; 3]));
         assert_eq!(v[323 * 200], 0);
+    }
+
+    #[test]
+    fn printable_ascii() {
+        for b in 33u8..=126 {
+            let g = glyph(b as char);
+            assert_ne!(g, glyph('☃'));
+            assert_ne!(g, [0; 7]);
+            assert!(g.iter().all(|v| *v < 32));
+        }
+        for b in b'a'..=b'z' {
+            assert_ne!(glyph(b as char), glyph(b.to_ascii_uppercase() as char));
+        }
+    }
+    #[test]
+    fn wraps_and_limits() {
+        let mut v = vec![0u32; 323 * 200];
+        let s =
+            unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
+        s.text(309, 0, 1, WHITE, 2, format_args!("AAA\nA"));
+        assert_eq!(v[310], WHITE);
+        assert_eq!(v[316], WHITE);
+        assert_eq!(v[9 * 323 + 310], WHITE);
+        assert_eq!(v[18 * 323 + 310], 0);
+    }
+    #[test]
+    fn scaled_multiline() {
+        let mut v = vec![0u32; 323 * 200];
+        let s =
+            unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
+        s.text(0, 0, 2, WHITE, 2, format_args!("A\r\n\tA"));
+        assert_eq!(&v[2..8], &[WHITE; 6]);
+        assert_eq!(v[323 + 2], WHITE);
+        assert_eq!(v[18 * 323 + 50], WHITE);
+    }
+    #[test]
+    fn fallback_and_edges() {
+        let mut v = vec![0u32; 323 * 200];
+        let s =
+            unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
+        s.line(0, 0, 0, WHITE, format_args!("A"));
+        s.line(usize::MAX, 0, 1, WHITE, format_args!("A"));
+        s.line(0, 194, 1, WHITE, format_args!("A"));
+        assert!(v.iter().all(|c| *c == 0));
+        s.line(0, 0, 1, WHITE, format_args!("☃A"));
+        assert_eq!(v[7], WHITE);
     }
 }

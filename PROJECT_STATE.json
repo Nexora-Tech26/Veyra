@@ -1,8 +1,8 @@
 {
   "project": "Veyra",
-  "current": 7,
-  "verified": 7,
-  "next": 8,
+  "current": 8,
+  "verified": 8,
+  "next": 9,
   "build": "local pass",
   "stage": "boot",
   "architectures": [
@@ -19,7 +19,8 @@
     "COM1 severity and source logging",
     "Rust panic screen",
     "UEFI region classification and contiguous memory statistics",
-    "GOP channel packing and clipped drawing"
+    "GOP channel packing and clipped drawing",
+    "Printable ASCII bitmap font, bounded multiline text"
   ],
   "experimental": [
     "early fatal handler for exceptions 3 and 6"
@@ -30,7 +31,7 @@
   ],
   "blockers": [],
   "tests": [
-    "18 host tests passed",
-    "QEMU AMD64 BGRX 256/512 MiB, panic, UD2 and INT3 passed"
+    "22 host tests passed",
+    "QEMU AMD64 256/512 MiB, panic, UD2 and INT3 passed"
   ]
 }
