@@ -17,3 +17,13 @@ assert s and im.getpixel((x,y)) == (87,230,191)
 for top, height in [(13,21),(49,7),(104,7),(121,7),(153,7)]:
     line = im.crop((x,y+top*s,x+272*s,y+(top+height)*s))
     assert dict((rgb,n) for n,rgb in line.getcolors()).get((240,246,255),0) > 60*s*s, top
+
+# These bounds apply to the QEMU smoke-test machine.
+import os
+free = int(re.search(r"free_pages=(\d+)", log)[1])
+runs, largest, start = re.search(r"runs=(\d+) largest_pages=(\d+) start=(0x[0-9a-f]+)", log).groups()
+assert int(runs)>0 and 0<int(largest)<=free<int(os.getenv("RAM_MIB","256"))*256
+assert int(start,16)%4096 == 0
+assert re.search(r"pages: reserved=\d+ loader=\d+ boot_services=\d+ runtime=\d+ acpi=\d+ mmio=\d+ unusable=\d+", log)
+region = im.crop((x+135*s,y+104*s,x+272*s,y+111*s))
+assert {rgb:n for n,rgb in region.getcolors()}.get((87,230,191),0) > 60*s*s

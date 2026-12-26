@@ -77,22 +77,33 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     DISPLAY = screen::locate(services);
     let map: Map = core::mem::transmute(*services.add(56 / 8));
     let exit: Exit = core::mem::transmute(*services.add(232 / 8));
-    for _ in 0..3 {
+    for attempt in 1..=3 {
         let (mut size, mut key, mut stride, mut version) = (boot::CAPACITY, 0, 0, 0);
-        if map(
+        let status = map(
             &mut size,
             core::ptr::addr_of_mut!(BUFFER).cast(),
             &mut key,
             &mut stride,
             &mut version,
-        ) != 0
-        {
+        );
+        if status != 0 {
+            log(
+                Error,
+                "uefi",
+                format_args!(
+                    "GetMemoryMap status={:#x} requested={} capacity={}",
+                    status,
+                    size,
+                    boot::CAPACITY
+                ),
+            );
             break;
         }
         if size > boot::CAPACITY {
             break;
         }
-        if exit(image, key) == 0 {
+        let result = exit(image, key);
+        if result == 0 {
             asm!("cli");
             // Firmware will never write BUFFER again after successful exit.
             let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(), size);
@@ -103,6 +114,14 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
                 descriptor_version: version,
                 framebuffer: DISPLAY,
             });
+        }
+        log(
+            Warn,
+            "uefi",
+            format_args!("ExitBootServices attempt={} status={:#x}", attempt, result),
+        );
+        if result != ((1usize << 63) | 2) {
+            break;
         }
     }
     if let Some(s) = DISPLAY {
@@ -155,6 +174,28 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             memory.entries, memory.free_pages
         ),
     );
+    log(
+        Info,
+        "memory",
+        format_args!(
+            "runs={} largest_pages={} start={:#x}",
+            memory.runs, memory.largest_pages, memory.largest_start
+        ),
+    );
+    log(
+        Info,
+        "memory",
+        format_args!(
+            "pages: reserved={} loader={} boot_services={} runtime={} acpi={} mmio={} unusable={}",
+            memory.reserved,
+            memory.loader,
+            memory.services,
+            memory.runtime,
+            memory.acpi,
+            memory.mmio,
+            memory.unusable
+        ),
+    );
     serial(b"\r\nVEYRA_BOOTINFO_V1_OK\r\n");
     if let Some(s) = info.framebuffer {
         let id = core::arch::x86_64::__cpuid(0);
@@ -166,6 +207,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             core::str::from_utf8(&name).unwrap_or("UNKNOWN"),
             memory.free_pages / 256,
             memory.entries,
+            memory.largest_pages / 256,
         );
         log(Info, "display", format_args!("Framebuffer ready"));
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");

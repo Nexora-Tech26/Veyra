@@ -17,7 +17,18 @@ pub enum Error {
     Overlap,
 }
 
+#[derive(Default)]
 pub struct MemorySummary {
+    pub largest_pages: u64,
+    pub largest_start: u64,
+    pub runs: usize,
+    pub reserved: u64,
+    pub loader: u64,
+    pub services: u64,
+    pub runtime: u64,
+    pub acpi: u64,
+    pub mmio: u64,
+    pub unusable: u64,
     pub entries: usize,
     pub free_pages: u64,
 }
@@ -51,24 +62,60 @@ impl<F> BootInfo<'_, F> {
         {
             return Err(Error::Layout);
         }
-        let mut free_pages = 0;
-        // Firmware may return unsorted descriptors. Avoid heap allocation.
-        for (i, d) in data.chunks_exact(step).enumerate() {
+        let mut summary = MemorySummary {
+            entries: data.len() / step,
+            ..Default::default()
+        };
+        // Sort descriptor indices instead of mutating the final firmware map.
+        let mut indices = [0u16; CAPACITY / 40];
+        let order = &mut indices[..summary.entries];
+        for (i, index) in order.iter_mut().enumerate() {
+            *index = i as u16;
+        }
+        let descriptor = |i: u16| &data[i as usize * step..][..step];
+        order.sort_unstable_by_key(|&i| {
+            u64::from_le_bytes(descriptor(i)[8..16].try_into().unwrap())
+        });
+        let mut end = 0;
+        let mut run = 0;
+        for &i in order.iter() {
+            let d = descriptor(i);
             let r = range(d)?;
-            for prev in data[..i * step].chunks_exact(step) {
-                let p = range(prev)?;
-                if p.start < r.end && r.start < p.end {
-                    return Err(Error::Overlap);
+            if r.start < end {
+                return Err(Error::Overlap);
+            }
+            let pages = (r.end - r.start) / 4096;
+            let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
+            let attr = u64::from_le_bytes(d[32..40].try_into().unwrap());
+            // EFI_MEMORY_RUNTIME overrides availability even for conventional pages.
+            let free = kind == 7 && attr & (1 << 63) == 0;
+            if free {
+                if r.start != end || run == 0 {
+                    summary.runs += 1;
+                    run = 0;
+                }
+                run += pages;
+                summary.free_pages += pages;
+                if run > summary.largest_pages {
+                    summary.largest_pages = run;
+                    summary.largest_start = r.end - run * 4096;
+                }
+            } else {
+                run = 0;
+                match kind {
+                    11 | 12 => summary.mmio += pages,
+                    8 => summary.unusable += pages,
+                    _ if attr & (1 << 63) != 0 => summary.runtime += pages,
+                    1 | 2 => summary.loader += pages,
+                    3 | 4 => summary.services += pages,
+                    5 | 6 => summary.runtime += pages,
+                    9 | 10 => summary.acpi += pages,
+                    _ => summary.reserved += pages,
                 }
             }
-            if d[..4] == 7u32.to_le_bytes() {
-                free_pages += (r.end - r.start) / 4096;
-            }
+            end = r.end;
         }
-        Ok(MemorySummary {
-            entries: data.len() / step,
-            free_pages,
-        })
+        Ok(summary)
     }
 }
 
@@ -132,5 +179,57 @@ mod tests {
     fn rejects_overlap() {
         let data = [entry(7, 4096, 2), entry(0, 0, 2)].concat();
         assert_eq!(info(&data).validate().err(), Some(Error::Overlap));
+    }
+
+    #[test]
+    fn joins_unsorted_neighbors_but_not_holes() {
+        let bytes = [
+            entry(7, 4096 * 8, 1),
+            entry(7, 4096 * 3, 3),
+            entry(7, 4096, 2),
+            entry(7, 4096 * 9, 2),
+        ]
+        .concat();
+        let m = info(&bytes).validate().unwrap();
+        assert_eq!(
+            (m.runs, m.largest_start, m.largest_pages, m.free_pages),
+            (2, 4096, 5, 8)
+        );
+    }
+    #[test]
+    fn reserved_breaks_run() {
+        let bytes = [entry(7, 0, 1), entry(0, 4096, 1), entry(7, 8192, 1)].concat();
+        let m = info(&bytes).validate().unwrap();
+        assert_eq!((m.runs, m.largest_pages, m.reserved), (2, 1, 1));
+    }
+    #[test]
+    fn protects_runtime_pages() {
+        let mut d = entry(7, 0, 8);
+        d[39] = 128;
+        let m = info(&d).validate().unwrap();
+        assert_eq!((m.free_pages, m.runs, m.runtime), (0, 0, 8));
+    }
+    #[test]
+    fn classifies_nonfree_and_unknown_types() {
+        let mut data = Vec::new();
+        for kind in 0..=16 {
+            if kind != 7 {
+                data.extend(entry(kind, kind as u64 * 4096, 1));
+            }
+        }
+        let m = info(&data).validate().unwrap();
+        assert_eq!(
+            (
+                m.loader,
+                m.services,
+                m.runtime,
+                m.acpi,
+                m.mmio,
+                m.unusable,
+                m.reserved,
+                m.free_pages
+            ),
+            (2, 2, 2, 2, 2, 1, 5, 0)
+        );
     }
 }

@@ -3,3 +3,4 @@ Part 00002 requires both framebuffer and boot markers, then verifies a QEMU scre
 Run rustc --edition 2021 --test src/boot.rs -o /tmp/boot-tests && /tmp/boot-tests. The ISO smoke test also requires VEYRA_BOOTINFO_V1_OK.
 Run rustc --edition 2021 --test src/logger.rs -o /tmp/log-tests && /tmp/log-tests. The visual boot test verifies level and source fields in serial.log.
 Run ./boot.sh, then ./boot.sh --test-panic, ./boot.sh --test-ud and ./boot.sh --test-bp. Each negative test requires the corresponding serial report and screen regions. Temporary test images are deleted, leaving PNG and log evidence in out/.
+After the default 256 MiB ./boot.sh run, use bash memory-test.sh to compare free page counts with 512 MiB. The normal log and PNG remain the 256 MiB results.

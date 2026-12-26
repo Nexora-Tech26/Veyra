@@ -22,18 +22,20 @@ jobs:
           cargo clean
           ./boot.sh
           cmp /tmp/first.efi out/BOOTX64.EFI
+      - run: bash memory-test.sh
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00005-AMD64
+          name: Veyra-Part00006-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00005-AMD64.iso
+            out/Veyra-Part00006-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
+            out/512.*
             out/screen.png
             out/layout.txt
             out/panic.*

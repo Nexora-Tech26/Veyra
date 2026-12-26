@@ -3,3 +3,4 @@ Part 00002 adds a GOP boot screen, PE layout checks, deterministic image metadat
 Part 00003: typed BootInfo, checked descriptor bounds, overlap rejection and guest status marker.
 Part 00004: allocation-free serial diagnostics with severity, source and threshold. Preserve guest markers.
 Part 00005: Rust panic screen and fatal AMD64 breakpoint and invalid opcode handlers.
+Part 00006: sorted UEFI memory map, nonfree page categories, largest contiguous range and RAM scaling test.

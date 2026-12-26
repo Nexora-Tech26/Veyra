@@ -91,7 +91,7 @@ impl Screen {
     fn line(self, x: usize, y: usize, s: usize, c: u32, args: fmt::Arguments) {
         let _ = Text(self, x, y, s, c).write_fmt(args);
     }
-    pub fn draw(self, cpu: &str, mib: u64, entries: usize) {
+    pub fn draw(self, cpu: &str, mib: u64, entries: usize, largest: u64) {
         let s = (self.w / 320).min(self.h / 200).min(4);
         let x = (self.w - 272 * s) / 2;
         let y = (self.h - 160 * s) / 2;
@@ -103,7 +103,7 @@ impl Screen {
             y + 26 * s,
             s,
             DIM,
-            format_args!("KERNEL / 00005"),
+            format_args!("KERNEL / 00006"),
         );
         for (row, msg) in [
             "AMD64  /  UEFI 64",
@@ -135,6 +135,13 @@ impl Screen {
                 self.w, self.h, entries
             ),
         );
+        self.line(
+            x + 135 * s,
+            y + 104 * s,
+            s,
+            MINT,
+            format_args!("LARGEST {} MIB", largest),
+        );
         self.rect(x, y + 140 * s, 272 * s, s, 0x334560);
     }
     pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
@@ -143,7 +150,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("VEYRA / 00005"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("VEYRA / 00006"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.line(x, y + 65 * s, s, 0xff727c, reason);
         self.line(x, y + 84 * s, s, WHITE, location);
