@@ -141,6 +141,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     asm!("str {0:x}", out(reg) tr, options(nomem, nostack, preserves_flags));
     log(Info,"stack",format_args!("RSP={:#x} RBP={:#x} TR={:#x}",rsp,rbp,tr));
     fault::stack_info();
+    clock_info();
     let features = core::arch::x86_64::__cpuid(1);
     let apic = features.edx & (1<<9) != 0;
     let x2apic = features.ecx & (1<<21) != 0;
@@ -299,4 +300,46 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
+}
+
+unsafe fn cmos(reg:u8)->u8 {
+    out(0x70,reg|0x80);
+    let v:u8;
+    asm!("in al, dx",in("dx") 0x71u16,out("al") v);
+    v
+}
+unsafe fn rtc_sample()->Option<[u8;7]> {
+    for _ in 0..100000 {
+        if cmos(10)&128==0 {
+            let a=[cmos(0),cmos(2),cmos(4),cmos(7),cmos(8),cmos(9),cmos(11)];
+            if cmos(10)&128==0 {return Some(a)}
+        }
+    }
+    None
+}
+unsafe fn clock_info(){
+    let mut stable=None;
+    for _ in 0..8 {
+        if let (Some(a),Some(b))=(rtc_sample(),rtc_sample()) {
+            if a==b {stable=Some(a);break}
+        }
+    }
+    out(0x70,0);
+    if let Some(a)=stable {
+        let binary=a[6]&4!=0;
+        let decode=|v:u8| if binary {v} else {(v>>4)*10+(v&15)};
+        let mut hour=decode(a[2]&127);
+        if a[6]&2==0 {hour=hour%12+if a[2]&128!=0 {12}else{0};}
+        let (sec,min,day,month,year)=(decode(a[0]),decode(a[1]),decode(a[3]),decode(a[4]),decode(a[5]));
+        if sec<60 && min<60 && hour<24 && (1..=31).contains(&day) && (1..=12).contains(&month) && year<100 {
+            log(Info,"rtc",format_args!("RTC valid year2={:02} month={:02} day={:02} time={:02}:{:02}:{:02}",year,month,day,hour,min,sec));
+        } else {log(Warn,"rtc",format_args!("RTC invalid fields"));}
+    } else {log(Warn,"rtc",format_args!("RTC unstable"));}
+    if core::arch::x86_64::__cpuid(1).edx & (1<<4)!=0 {
+        let (lo,hi):(u32,u32);
+        asm!("rdtsc",out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
+        let ext=core::arch::x86_64::__cpuid(0x80000000).eax;
+        let invariant=ext>=0x80000007 && core::arch::x86_64::__cpuid(0x80000007).edx & (1<<8)!=0;
+        log(Info,"clock",format_args!("TSC={} invariant={}",((hi as u64)<<32)|lo as u64,invariant));
+    }
 }
