@@ -199,14 +199,14 @@ impl Screen {
         }
         .write_fmt(args);
     }
-    pub fn draw(self, cpu: &str, mib: u64, entries: usize, largest: u64) {
+    pub fn draw(self, cpu: &str, mib: u64, entries: usize, largest: u64, stats: [u64; 4]) {
         let s = (self.w / 320).min(self.h / 200).min(4);
         let x = (self.w - 288 * s) / 2;
         let y = (self.h - 184 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x0b1322);
         self.rect(x, y, 288 * s, 32 * s, 0x17263b);
         self.line(x + 8*s, y + 5*s, 2*s, WHITE, format_args!("Veyra"));
-        self.line(x + 8*s, y + 22*s, s, DIM, format_args!("Velix Kernel / 00023"));
+        self.line(x + 8*s, y + 22*s, s, DIM, format_args!("Velix Kernel / 00024"));
         self.line(x + 180*s, y + 8*s, s, MINT, format_args!("AMD64 UEFI"));
         for offset in [38, 72, 106, 140] {
             self.rect(x, y + offset*s, 288*s, 30*s, 0x17263b);
@@ -214,12 +214,12 @@ impl Screen {
         }
         self.line(x+8*s,y+42*s,s,MINT,format_args!("PROCESSOR"));
         self.line(x+8*s,y+55*s,s,WHITE,format_args!("{}",cpu));
-        self.line(x+8*s,y+76*s,s,MINT,format_args!("MEMORY"));
-        self.line(x+8*s,y+89*s,s,WHITE,format_args!("Free {} MiB / Largest {} MiB",mib,largest));
+        self.line(x+8*s,y+76*s,s,MINT,format_args!("PAGES   Used {}   Free {}",stats[0],stats[1]));
+        self.line(x+8*s,y+89*s,s,WHITE,format_args!("UEFI {} MiB / Largest {} MiB",mib,largest));
         self.line(x+8*s,y+110*s,s,MINT,format_args!("DISPLAY"));
         self.line(x+8*s,y+123*s,s,WHITE,format_args!("{}x{} / {} / Pitch {}",self.w,self.h,self.pixels.label,self.stride));
         self.line(x+8*s,y+144*s,s,MINT,format_args!("BOOT INFO v1 VALID"));
-        self.line(x+8*s,y+157*s,s,WHITE,format_args!("Memory map entries: {}",entries));
+        self.line(x+8*s,y+157*s,s,WHITE,format_args!("Map {}   Alloc {}   Freed {}",entries,stats[2],stats[3]));
         self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot test complete"));
     }
     pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
@@ -228,7 +228,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00023"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00024"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(v[0], 0xff0000);
         assert_eq!(v[3], 0xff0000);
         assert_eq!(v[4], 0);
-        s.draw("TEST", 208, 114, 163);
+        s.draw("TEST", 208, 114, 163, [2, 53000, 3, 1]);
         assert!(v[..323 * 200]
             .chunks_exact(323)
             .all(|row| row[320..] == [0; 3]));

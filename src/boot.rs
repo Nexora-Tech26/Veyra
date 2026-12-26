@@ -311,6 +311,8 @@ pub struct Frames {
     next: u64,
     recycled: [u64; 256],
     len: usize,
+    pub allocations: u64,
+    pub releases: u64,
     pub remaining: u64,
 }
 
@@ -318,7 +320,7 @@ impl Plan {
     pub fn into_frames(self) -> Frames {
         let remaining = self.regions().iter().map(|r| (r.end - r.start) / 4096).sum();
         let next = self.regions().first().map_or(0, |r| r.start);
-        Frames { plan: self, index: 0, next, recycled: [0; 256], len: 0, remaining }
+        Frames { allocations: 0, releases: 0, plan: self, index: 0, next, recycled: [0; 256], len: 0, remaining }
     }
 }
 
@@ -338,6 +340,7 @@ impl Frames {
             }
             address
         };
+        self.allocations = self.allocations.saturating_add(1);
         self.remaining -= 1;
         Some(address)
     }
@@ -357,6 +360,7 @@ impl Frames {
         }
         *self.recycled.get_mut(self.len).ok_or(FreeError::Full)? = address;
         self.len += 1;
+        self.releases = self.releases.saturating_add(1);
         self.remaining += 1;
         Ok(())
     }
@@ -413,4 +417,24 @@ fn frames_skip_holes_and_stop() {
     assert_eq!(frames.alloc_page(), None);
     assert_eq!(frames.alloc_page(), None);
     assert_eq!(frames.remaining, 0);
+}
+
+#[test]
+fn stress_accounting() {
+    let mut p = Plan::default();
+    p.append(0x100000, 0x200000).unwrap();
+    let mut f = p.into_frames();
+    for round in 1..=128 {
+        let mut live = std::collections::BTreeSet::new();
+        for _ in 0..256 {
+            assert!(live.insert(f.alloc_page().unwrap()));
+        }
+        assert_eq!(f.alloc_page(), None);
+        assert_eq!(f.remaining, 0);
+        for page in live {
+            f.free_page(page).unwrap();
+            assert_eq!(f.free_page(page), Err(FreeError::DoubleFree));
+        }
+        assert_eq!((f.allocations, f.releases, f.remaining), (round*256, round*256, 256));
+    }
 }

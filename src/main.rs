@@ -232,6 +232,10 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     let reused = frames.alloc_page().unwrap();
     assert_eq!(reused, a);
     log(Info, "pmm", format_args!("reused={:#x} double_free=rejected remaining={}", reused, frames.remaining));
+    let used = pages - frames.remaining;
+    assert_eq!(frames.allocations - frames.releases, used);
+    log(Info, "pmm", format_args!("used={} free={} alloc={} release={}",
+        used, frames.remaining, frames.allocations, frames.releases));
     log(
         Info,
         "memory",
@@ -306,6 +310,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             memory.free_pages / 256,
             memory.entries,
             memory.largest_pages / 256,
+            [used, frames.remaining, frames.allocations, frames.releases],
         );
         log(Info, "display", format_args!("Framebuffer ready"));
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");
