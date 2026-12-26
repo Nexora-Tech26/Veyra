@@ -75,3 +75,8 @@ assert "[stress] blocks=64 cycles=256 integrity=ok remaining=45056" in log
 
 assert "VEYRA_BOOT_ERROR" not in log
 assert log.index("[stress] blocks=") < log.index("Memory checks passed: map frames heap") < log.index("[kernel] Boot test complete")
+
+summary = re.findall(r"\[init\] stages=7/7 memory=ok mappings=2/2 display=ready clock=(ns|ticks) pic_masked=true", log)
+assert len(summary) == 1, "missing or duplicate subsystem report"
+assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
+assert log.index("PIC masks master=") < log.index("RTC valid")

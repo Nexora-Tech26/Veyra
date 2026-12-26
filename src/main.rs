@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 mod boot;
+mod init;
+use init::Stage;
 mod heap;
 
 #[repr(align(4096))]
@@ -140,6 +142,8 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
 
 unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     fault::install();
+    let mut progress = init::Progress::default();
+    progress.advance(Stage::Faults).unwrap();
     let (rsp, rbp): (u64,u64);
     let tr: u16;
     asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags));
@@ -147,8 +151,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     asm!("str {0:x}", out(reg) tr, options(nomem, nostack, preserves_flags));
     log(Info,"stack",format_args!("RSP={:#x} RBP={:#x} TR={:#x}",rsp,rbp,tr));
     fault::stack_info();
-    clock_info();
-    monotonic_init();
+
     let features = core::arch::x86_64::__cpuid(1);
     let apic = features.edx & (1<<9) != 0;
     let x2apic = features.ecx & (1<<21) != 0;
@@ -212,6 +215,10 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             info.stride
         ),
     );
+    // Inspect clocks after the interrupt controllers and CPU registers.
+    clock_info();
+    monotonic_init();
+    progress.advance(Stage::Platform).unwrap();
     let memory = match info.validate() {
         Ok(m) => m,
         Err(e) => {
@@ -223,6 +230,8 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             stop()
         }
     };
+    progress.advance(Stage::Map).unwrap();
+    let mut mapped = 0u8;
     // The inherited UEFI identity map must still be active. Restrict reads
     // to RAM descriptors in the validated map, excluding MMIO and holes.
     let read_entry = |addr: u64| {
@@ -240,8 +249,8 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
     for (name, va) in [("code", kernel as *const () as u64), ("stack", sp)] {
         match paging::translate(cr3, five, va, read_entry) {
-            Some((pa, size)) => log(Info, "paging", format_args!(
-                "{} va={:#x} pa={:#x} size={} levels={}", name, va, pa, size, if five {5} else {4})),
+            Some((pa, size)) => { mapped += 1; log(Info, "paging", format_args!(
+                "{} va={:#x} pa={:#x} size={} levels={}", name, va, pa, size, if five {5} else {4})); },
             None => log(Warn, "paging", format_args!("{} unavailable", name)),
         }
     }
@@ -264,6 +273,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     let reused = frames.alloc_page().unwrap();
     assert_eq!(reused, a);
     log(Info, "pmm", format_args!("reused={:#x} double_free=rejected remaining={}", reused, frames.remaining));
+    progress.advance(Stage::Frames).unwrap();
     // Single boot CPU, interrupts masked. This image-owned storage is
     // borrowed once and remains separate from the physical frame pool.
     let mut heap = heap::Heap::new(&mut *core::ptr::addr_of_mut!(EARLY_HEAP.0));
@@ -279,6 +289,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     assert!(heap.allocate(65536, 1).is_none());
     log(Info, "heap", format_args!("capacity=65536 payload={} remaining={} aligned=4096 rw=ok oom=rejected",
         tag.len() + block.len(), heap.remaining()));
+    progress.advance(Stage::Heap).unwrap();
     // Exercise both allocators without dereferencing physical addresses.
     let before = frames.remaining;
     let mut samples: [&mut [u8]; 64] = core::array::from_fn(|i| {
@@ -314,6 +325,8 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         stop()
     }
     log(Info, "boot", format_args!("Memory checks passed: map frames heap"));
+    progress.advance(Stage::Verified).unwrap();
+    let display = info.framebuffer.is_some();
     let used = pages - frames.remaining;
     log(Info, "pmm", format_args!("used={} free={} alloc={} release={}",
         used, frames.remaining, frames.allocations, frames.releases));
@@ -399,6 +412,13 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         log(Warn, "display", format_args!("No supported framebuffer"));
         serial(b"\r\nVEYRA_NO_FRAMEBUFFER\r\n");
     }
+    progress.advance(Stage::Display).unwrap();
+    assert!(progress.complete());
+    log(Info, "init", format_args!(
+        "stages=7/7 memory=ok mappings={}/2 display={} clock={} pic_masked={}",
+        mapped, if display { "ready" } else { "absent" },
+        if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
+        master == 255 && slave == 255));
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
