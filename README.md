@@ -1,5 +1,5 @@
-# Veyra — Part 00016
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00016-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00017
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00017-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -21,6 +21,8 @@ Part 00013: GDT, IDT and segment register diagnostics.
 
 Part 00014: all 256 IDT entries populated with fatal handlers; no interrupt return yet.
 
-Part 00016: CR2 and page-fault flags, selector exception error decoding.
+Part 00017: CR2 and page-fault flags, selector exception error decoding.
 
-Part 00016: stack register diagnostics, reserved emergency stack and TSS layout; IST not activated.
+Part 00017: stack register diagnostics, reserved emergency stack and TSS layout; IST not activated.
+
+Part 00017: kernel GDT, loaded TSS and IST1 for double fault.
