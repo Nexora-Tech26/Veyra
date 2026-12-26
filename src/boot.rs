@@ -298,48 +298,119 @@ mod tests {
     }
 }
 
-// Single-owner early allocator. Consume the plan so this cursor cannot be reset.
+#[derive(Debug, PartialEq)]
+pub enum FreeError {
+    Invalid,
+    DoubleFree,
+    Full,
+}
+
 pub struct Frames {
     plan: Plan,
     index: usize,
+    next: u64,
+    recycled: [u64; 256],
+    len: usize,
     pub remaining: u64,
 }
 
 impl Plan {
     pub fn into_frames(self) -> Frames {
         let remaining = self.regions().iter().map(|r| (r.end - r.start) / 4096).sum();
-        Frames { plan: self, index: 0, remaining }
+        let next = self.regions().first().map_or(0, |r| r.start);
+        Frames { plan: self, index: 0, next, recycled: [0; 256], len: 0, remaining }
     }
 }
 
 impl Frames {
-    pub fn allocate(&mut self) -> Option<u64> {
-        if self.index == self.plan.count {
-            return None;
-        }
-        let r = &mut self.plan.regions[self.index];
-        let address = r.start;
-        r.start += 4096;
-        if r.start == r.end {
-            self.index += 1;
-        }
+    pub fn alloc_page(&mut self) -> Option<u64> {
+        let address = if self.len > 0 {
+            self.len -= 1;
+            self.recycled[self.len]
+        } else {
+            let regions = self.plan.regions();
+            let r = regions.get(self.index)?;
+            let address = self.next;
+            self.next += 4096;
+            if self.next == r.end {
+                self.index += 1;
+                self.next = regions.get(self.index).map_or(0, |r| r.start);
+            }
+            address
+        };
         self.remaining -= 1;
         Some(address)
+    }
+
+    // The caller must own the page and retire users before returning it.
+    // On error the allocator state is unchanged.
+    pub fn free_page(&mut self, address: u64) -> Result<(), FreeError> {
+        let issued = self.plan.regions().iter().enumerate().any(|(i, r)| {
+            r.start <= address && address < r.end &&
+                (i < self.index || (i == self.index && address < self.next))
+        });
+        if address % 4096 != 0 || !issued {
+            return Err(FreeError::Invalid);
+        }
+        if self.recycled[..self.len].contains(&address) {
+            return Err(FreeError::DoubleFree);
+        }
+        *self.recycled.get_mut(self.len).ok_or(FreeError::Full)? = address;
+        self.len += 1;
+        self.remaining += 1;
+        Ok(())
     }
 }
 
 #[test]
+fn recycle_after_exhaustion() {
+    let mut p = Plan::default();
+    p.append(0x100000, 0x102000).unwrap();
+    p.append(0x104000, 0x105000).unwrap();
+    let mut f = p.into_frames();
+    let a = f.alloc_page().unwrap();
+    for bad in [0, a + 1, a + 4096, 0x104000] {
+        assert_eq!(f.free_page(bad), Err(FreeError::Invalid));
+    }
+    let b = f.alloc_page().unwrap();
+    let c = f.alloc_page().unwrap();
+    assert_eq!(f.free_page(0x103000), Err(FreeError::Invalid));
+    f.free_page(a).unwrap();
+    f.free_page(c).unwrap();
+    assert_eq!(f.free_page(a), Err(FreeError::DoubleFree));
+    assert_eq!(f.remaining, 2);
+    assert_eq!(f.alloc_page(), Some(c));
+    assert_eq!(f.alloc_page(), Some(a));
+    assert_eq!(f.alloc_page(), None);
+    assert_ne!(a, b);
+    assert_eq!(f.remaining, 0);
+}
+
+#[test]
+fn full_recycle_stack_preserves_ownership() {
+    let mut p = Plan::default();
+    p.append(0x100000, 0x201000).unwrap();
+    let mut f = p.into_frames();
+    let pages: Vec<_> = (0..257).map(|_| f.alloc_page().unwrap()).collect();
+    for &page in &pages[..256] { f.free_page(page).unwrap(); }
+    assert_eq!(f.free_page(pages[256]), Err(FreeError::Full));
+    assert_eq!(f.remaining, 256);
+    assert_eq!(f.alloc_page(), Some(pages[255]));
+    f.free_page(pages[256]).unwrap();
+}
+
+#[test]
 fn frames_skip_holes_and_stop() {
-    assert_eq!(Plan::default().into_frames().allocate(), None);
+    assert_eq!(Plan::default().into_frames().alloc_page(), None);
     let mut plan = Plan::default();
     plan.append(0x100000, 0x102000).unwrap();
     plan.append(0x104000, 0x105000).unwrap();
     let mut frames = plan.into_frames();
     assert_eq!(frames.remaining, 3);
     for expected in [0x100000, 0x101000, 0x104000] {
-        assert_eq!(frames.allocate(), Some(expected));
+        assert_eq!(frames.alloc_page(), Some(expected));
     }
-    assert_eq!(frames.allocate(), None);
-    assert_eq!(frames.allocate(), None);
+    assert_eq!(frames.alloc_page(), None);
+    assert_eq!(frames.alloc_page(), None);
     assert_eq!(frames.remaining, 0);
 }

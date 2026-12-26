@@ -222,10 +222,16 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
         regions.len(), pages, regions.first().map_or(0, |r| r.start)));
     let mut frames = memory.plan.into_frames();
-    let a = frames.allocate().expect("No first physical frame");
-    let b = frames.allocate().expect("No second physical frame");
+    let a = frames.alloc_page().expect("No first physical frame");
+    let b = frames.alloc_page().expect("No second physical frame");
     assert!(a < b && a % 4096 == 0 && b % 4096 == 0);
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
+    frames.free_page(a).unwrap();
+    assert_eq!(frames.free_page(a), Err(boot::FreeError::DoubleFree));
+    assert_eq!(frames.remaining, pages - 1);
+    let reused = frames.alloc_page().unwrap();
+    assert_eq!(reused, a);
+    log(Info, "pmm", format_args!("reused={:#x} double_free=rejected remaining={}", reused, frames.remaining));
     log(
         Info,
         "memory",

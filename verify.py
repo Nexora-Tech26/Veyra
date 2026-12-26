@@ -59,3 +59,5 @@ allocation = re.search(r"allocated=2 a=(0x[0-9a-f]+) b=(0x[0-9a-f]+) remaining=(
 assert allocation
 a, b, remaining = (int(value, 0) for value in allocation.groups())
 assert a == first < b and b % 4096 == 0 and remaining == pages - 2
+
+assert f"reused={a:#x} double_free=rejected remaining={remaining}" in log
