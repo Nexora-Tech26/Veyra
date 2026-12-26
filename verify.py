@@ -33,3 +33,6 @@ assert re.search(r'\[INFO\] \[cpu\] SSE=(true|false).*AVX2_ACTIVE=(true|false)',
 
 assert re.search(r'\[INFO\] \[cpu\] CR0=0x[0-9a-f]+ CR3=0x[0-9a-f]+ CR4=0x[0-9a-f]+ EFER=0x[0-9a-f]+', log)
 assert 'PE=true PG=true PAE=true LMA=true' in log
+
+assert re.search(r'\[INFO\] \[descriptor\] GDT base=0x[0-9a-f]+ limit=\d+ IDT base=0x[0-9a-f]+ limit=\d+ entries=256', log)
+assert re.search(r'\[INFO\] \[descriptor\] CS=.* CPL=0', log)
