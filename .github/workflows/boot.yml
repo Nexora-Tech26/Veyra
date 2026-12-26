@@ -11,15 +11,23 @@ jobs:
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools xorriso
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools xorriso python3-pil
       - run: cargo check --locked --release --target x86_64-unknown-uefi
-      - run: ./boot.sh
+      - name: Build twice and verify guest display
+        run: |
+          ./boot.sh --build-only
+          cp out/BOOTX64.EFI /tmp/first.efi
+          cargo clean
+          ./boot.sh
+          cmp /tmp/first.efi out/BOOTX64.EFI
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00001-AMD64
+          name: Veyra-Part00002-AMD64
           if-no-files-found: error
           path: |
             out/*.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
+            out/screen.png
+            out/layout.txt

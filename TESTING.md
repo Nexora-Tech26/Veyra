@@ -1,1 +1,2 @@
 Run ./boot.sh. The test watches the guest serial file for a complete VEYRA_KERNEL_BOOT_OK line, rejects panic and boot errors, and stops QEMU after success or about 30 seconds. Panic handling has not been fault-tested.
+Part 00002 requires both framebuffer and boot markers, then verifies a QEMU screendump for the accent and five text regions. Inspect out/screen.png. For a repeatability check, compare out/SHA256SUMS after two clean builds on the same host.

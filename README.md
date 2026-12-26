@@ -1,5 +1,4 @@
-# Veyra
-Part 00001 boots an independent AMD64 kernel in QEMU using 64-bit UEFI.
-Run `./boot.sh` from this directory after following BUILD.md.
-The kernel writes one line to COM1 and halts. A blank graphics display is expected.
-Download the Veyra-Part00001-AMD64 artifact from GitHub Actions and extract it. Attach the ISO as a virtual DVD in an AMD64 UEFI VM with Secure Boot off and COM1 connected to a terminal. This is a boot test, not an installer.
+# Veyra • Part 00002
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00002-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+
+The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
