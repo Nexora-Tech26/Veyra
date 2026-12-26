@@ -162,3 +162,71 @@ fn sdt_validation() {
     assert!(entries(*b"XSDT", 43, 8).is_err());
     assert!(entries(*b"XSDT", 36+257*8, 8).is_err());
 }
+
+#[derive(Debug, PartialEq)]
+pub enum Controller {
+    Cpu(u32),
+    Io(u8, u32, u32),
+}
+
+fn records(len: usize, byte: impl Fn(usize) -> u8, mut emit: impl FnMut(Controller))
+    -> Result<(usize, usize), &'static str> {
+    if len < 44 { return Err("short MADT"); }
+    let word = |p: usize| u32::from_le_bytes(core::array::from_fn(|i| byte(p+i)));
+    let (mut cpus, mut ios) = (0, 0);
+    let mut p = 44;
+    while p < len {
+        if len-p < 2 { return Err("short record"); }
+        let kind = byte(p);
+        let size = byte(p+1) as usize;
+        let minimum = match kind { 0 => 8, 1 => 12, 9 => 16, _ => 2 };
+        if size < minimum || size > len-p { return Err("record length"); }
+        match kind {
+            0 | 9 => {
+                let (id, flags) = if kind == 0 {
+                    (byte(p+3) as u32, word(p+4))
+                } else { (word(p+4), word(p+8)) };
+                if flags & 1 != 0 {
+                    cpus += 1;
+                    emit(Controller::Cpu(id));
+                }
+            }
+            1 => {
+                ios += 1;
+                emit(Controller::Io(byte(p+2), word(p+4), word(p+8)));
+            }
+            _ => {}
+        }
+        p += size;
+    }
+    Ok((cpus, ios))
+}
+
+// Same stable firmware mapping as scan. Validate all records before reporting.
+pub unsafe fn madt(addr: u64, map: &[u8], stride: usize, emit: impl FnMut(Controller))
+    -> Result<(usize, usize), &'static str> {
+    let get = |i: usize| core::ptr::read_volatile((addr + i as u64) as *const u8);
+    let (tag, len) = header(extent(addr, map, stride)?, get)?;
+    if tag != *b"APIC" { return Err("signature"); }
+    records(len, get, |_| {})?;
+    records(len, get, emit)
+}
+
+#[test]
+fn mixed_controllers() {
+    let mut b = vec![0u8; 44];
+    b.extend([0,8,0,3,1,0,0,0, 0,8,1,4,2,0,0,0, 77,2]);
+    b.extend([9,16,0,0,1,2,0,0,1,0,0,0,7,0,0,0]);
+    b.extend([1,12,5,0,0,0,192,254,24,0,0,0]);
+    let mut seen = Vec::new();
+    assert_eq!(records(b.len(), |i| b[i], |r| seen.push(r)), Ok((2,1)));
+    assert_eq!(seen, [Controller::Cpu(3), Controller::Cpu(513), Controller::Io(5,0xfec00000,24)]);
+}
+
+#[test]
+fn malformed_madt() {
+    for pair in [[0,0], [1,2], [9,15], [88,1], [88,3]] {
+        assert!(records(46, |i| pair[i-44], |_| panic!()).is_err());
+    }
+    for n in [43,45] { assert!(records(n, |_| panic!(), |_| panic!()).is_err()); }
+}

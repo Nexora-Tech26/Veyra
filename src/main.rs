@@ -283,12 +283,29 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         Ok(root) => { log(Info, "acpi", format_args!(
             "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
             root.revision, root.rsdt, root.xsdt));
+            let mut found = false;
             for (name, addr, width) in [("XSDT", root.xsdt, 8), ("RSDT", root.rsdt as u64, 4)] {
                 if addr == 0 { continue; }
                 match acpi::scan(addr, width, info.map, info.stride) {
-                    Ok(tables) => log(Info, "acpi", format_args!(
+                    Ok(tables) => { log(Info, "acpi", format_args!(
                         "{} entries={} rejected={} MADT={:#x} FADT={:#x} HPET={:#x}",
-                        name, tables.count, tables.rejected, tables.madt, tables.fadt, tables.hpet)),
+                        name, tables.count, tables.rejected, tables.madt, tables.fadt, tables.hpet));
+                        if !found && tables.madt != 0 {
+                            use acpi::Controller;
+                            let result = acpi::madt(tables.madt, info.map, info.stride, |item| match item {
+                                Controller::Cpu(id) => log(Info,"madt",format_args!("cpu apic_id={}", id)),
+                                Controller::Io(id, base, gsi) => log(Info,"madt",format_args!(
+                                    "ioapic id={} address={:#x} gsi={}", id, base, gsi)),
+                            });
+                            match result {
+                                Ok((cpus, ios)) => {
+                                    found = true;
+                                    log(Info,"madt",format_args!("enabled={} ioapics={}", cpus, ios));
+                                }
+                                Err(e) => log(Warn,"madt",format_args!("Skipped: {}", e)),
+                            }
+                        }
+                    },
                     Err(reason) => log(Warn, "acpi", format_args!("{} skipped: {}", name, reason)),
                 }
             }
@@ -485,7 +502,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00035_READY\r\n");
+    serial(b"\r\nVEYRA_PART00036_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
