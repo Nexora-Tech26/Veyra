@@ -6,3 +6,4 @@ The kernel uses polling on the 16550 COM1 UART at 115200 baud and halts.
 The firmware stack and page tables are still in use.
 Part 00002 locates GOP before the memory map snapshot and copies only the framebuffer geometry, pitch, pixel order and address. The kernel writes directly after ExitBootServices. It uses no firmware calls to draw.
 BootInfo v1 is an internal Rust interface within one EFI binary. After ExitBootServices, the kernel borrows the final map from a static 128 KiB buffer and receives a copy of the validated GOP screen if available. Only conventional memory contributes to free MiB. No allocator yet.
+The synchronous COM1 writer starts at EFI entry. Each byte has a bounded wait. The current single-core boot path uses the Trace threshold. No concurrent log serialization yet.

@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 mod boot;
+mod logger;
+use logger::{log, Level::*};
 mod screen;
 static mut DISPLAY: Option<screen::Screen> = None;
 use core::{arch::asm, panic::PanicInfo};
@@ -9,24 +11,28 @@ unsafe fn out(port: u16, value: u8) {
     asm!("out dx, al", in("dx") port, in("al") value);
 }
 
-fn serial(bytes: &[u8]) {
+fn serial(bytes: &[u8]) -> bool {
     unsafe {
         for byte in bytes {
             let mut ready = false;
             for _ in 0..65536 {
                 let flags: u8;
                 asm!("in al, dx", in("dx") 0x3fdu16, out("al") flags);
+                if flags == 0xff {
+                    return false;
+                }
                 if flags & 32 != 0 {
                     ready = true;
                     break;
                 }
             }
             if !ready {
-                return;
+                return false;
             }
             out(0x3f8, *byte);
         }
     }
+    true
 }
 
 fn stop() -> ! {
@@ -36,12 +42,13 @@ fn stop() -> ! {
 }
 
 #[panic_handler]
-fn panic(_: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo) -> ! {
     unsafe {
         if let Some(s) = DISPLAY {
             s.error("KERNEL PANIC")
         }
     }
+    log(Error, "panic", format_args!("{}", info));
     serial(b"VEYRA_PANIC\r\n");
     stop()
 }
@@ -53,6 +60,13 @@ static mut BUFFER: [u64; boot::CAPACITY / 8] = [0; boot::CAPACITY / 8];
 
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
+    unsafe {
+        for (reg, value) in [(1, 0), (3, 128), (0, 1), (1, 0), (3, 3), (2, 199), (4, 11)] {
+            out(0x3f8 + reg, value);
+        }
+    }
+    serial(b"\r\n");
+    log(Trace, "uefi", format_args!("Entered EFI stub"));
     // UEFI x64 SystemTable.BootServices and BootServices table offsets.
     let services = *table.add(96 / 8) as *const usize;
     DISPLAY = screen::locate(services);
@@ -89,23 +103,42 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     if let Some(s) = DISPLAY {
         s.error("UEFI HANDOFF ERROR")
     }
+    log(Error, "uefi", format_args!("Memory map or handoff failed"));
     serial(b"VEYRA_BOOT_ERROR\r\n");
     stop()
 }
 
 unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
-    unsafe {
-        for (reg, value) in [(1, 0), (3, 128), (0, 1), (1, 0), (3, 3), (2, 199), (4, 11)] {
-            out(0x3f8 + reg, value);
+    log(Info, "kernel", format_args!("Entered AMD64 kernel"));
+    log(
+        Debug,
+        "boot",
+        format_args!(
+            "BootInfo v{} map_bytes={} stride={}",
+            info.version,
+            info.map.len(),
+            info.stride
+        ),
+    );
+    let memory = match info.validate() {
+        Ok(m) => m,
+        Err(e) => {
+            log(Error, "boot", format_args!("Invalid BootInfo: {:?}", e));
+            if let Some(s) = info.framebuffer {
+                s.error("BOOT INFO INVALID")
+            }
+            serial(b"\r\nVEYRA_BOOT_ERROR INVALID_BOOT_INFO\r\n");
+            stop()
         }
-    }
-    let Ok(memory) = info.validate() else {
-        if let Some(s) = info.framebuffer {
-            s.error("BOOT INFO INVALID")
-        }
-        serial(b"\r\nVEYRA_BOOT_ERROR INVALID_BOOT_INFO\r\n");
-        stop()
     };
+    log(
+        Info,
+        "memory",
+        format_args!(
+            "entries={} free_pages={}",
+            memory.entries, memory.free_pages
+        ),
+    );
     serial(b"\r\nVEYRA_BOOTINFO_V1_OK\r\n");
     if let Some(s) = info.framebuffer {
         let id = core::arch::x86_64::__cpuid(0);
@@ -118,10 +151,13 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             memory.free_pages / 256,
             memory.entries,
         );
+        log(Info, "display", format_args!("Framebuffer ready"));
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");
     } else {
+        log(Warn, "display", format_args!("No supported framebuffer"));
         serial(b"\r\nVEYRA_NO_FRAMEBUFFER\r\n");
     }
+    log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
 }

@@ -1,5 +1,11 @@
 from pathlib import Path
 from PIL import Image
+import re
+log = Path("out/serial.log").read_text()
+for message in ["[TRACE] [uefi] Entered EFI stub", "[DEBUG] [boot] BootInfo v1", "[INFO] [display] Framebuffer ready", "[INFO] [kernel] Boot test complete"]:
+    assert message in log, message
+assert re.search(r"\[INFO\] \[memory\] entries=\d+ free_pages=\d+", log)
+assert "[ERROR]" not in log
 
 assert "VEYRA_BOOTINFO_V1_OK" in Path("out/serial.log").read_text().splitlines()
 assert "VEYRA_FRAMEBUFFER_OK" in Path("out/serial.log").read_text().splitlines()

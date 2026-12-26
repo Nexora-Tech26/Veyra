@@ -1,3 +1,4 @@
 Run ./boot.sh. The test watches the guest serial file for a complete VEYRA_KERNEL_BOOT_OK line, rejects panic and boot errors, and stops QEMU after success or about 30 seconds. Panic handling has not been fault-tested.
 Part 00002 requires both framebuffer and boot markers, then verifies a QEMU screendump for the accent and five text regions. Inspect out/screen.png. For a repeatability check, compare out/SHA256SUMS after two clean builds on the same host.
 Run rustc --edition 2021 --test src/boot.rs -o /tmp/boot-tests && /tmp/boot-tests. The ISO smoke test also requires VEYRA_BOOTINFO_V1_OK.
+Run rustc --edition 2021 --test src/logger.rs -o /tmp/log-tests && /tmp/log-tests. The visual boot test verifies level and source fields in serial.log.

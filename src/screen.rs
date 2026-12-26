@@ -103,7 +103,7 @@ impl Screen {
             y + 26 * s,
             s,
             DIM,
-            format_args!("KERNEL / 00003"),
+            format_args!("KERNEL / 00004"),
         );
         for (row, msg) in [
             "AMD64  /  UEFI 64",

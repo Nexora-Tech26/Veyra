@@ -1,8 +1,8 @@
 {
   "project": "Veyra",
-  "current": 3,
-  "verified": 3,
-  "next": 4,
+  "current": 4,
+  "verified": 4,
+  "next": 5,
   "build": "local pass",
   "stage": "boot",
   "architectures": [
@@ -15,7 +15,8 @@
     "UEFI handoff",
     "COM1",
     "GOP boot screen",
-    "BootInfo v1"
+    "BootInfo v1",
+    "COM1 severity and source logging"
   ],
   "experimental": [
     "panic banner"
@@ -26,7 +27,8 @@
   ],
   "blockers": [],
   "tests": [
-    "5 host tests passed",
-    "QEMU AMD64 serial and screen passed"
+    "8 host tests passed",
+    "QEMU AMD64 serial and screen passed",
+    "QEMU without VGA warned and completed"
   ]
 }
