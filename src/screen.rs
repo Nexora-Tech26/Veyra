@@ -33,7 +33,7 @@ pub struct Screen {
     stride: usize,
     w: usize,
     h: usize,
-    rgb: bool,
+    pixels: Pixels,
 }
 
 pub unsafe fn locate(services: *const usize) -> Option<Screen> {
@@ -50,42 +50,129 @@ pub unsafe fn locate(services: *const usize) -> Option<Screen> {
         return None;
     }
     let i = mode.info.as_ref()?;
-    let (w, h, stride) = (i.width as usize, i.height as usize, i.stride as usize);
-    let len = stride.checked_mul(h)?.checked_mul(4)?;
-    let base = mode.base as usize;
-    if w < 320
-        || h < 200
-        || stride < w
-        || len > mode.size
-        || base == 0
-        || base % 4 != 0
-        || base.checked_add(len).is_none()
-        || i.format > 1
-    {
+    if mode.current >= mode.max || i.version != 0 {
         return None;
     }
-    Some(Screen {
-        base,
-        stride,
-        w,
-        h,
-        rgb: i.format == 0,
-    })
+    Screen::from_mode(mode.base as usize, mode.size, i)
+}
+
+#[derive(Clone, Copy)]
+struct Pixels {
+    masks: [u32; 3],
+    bytes: usize,
+    label: &'static str,
+}
+impl Pixels {
+    fn parse(i: &Info) -> Option<Self> {
+        let (masks, bytes, label) = match i.format {
+            0 => ([255, 65280, 16711680], 4, "RGBX"),
+            1 => ([16711680, 65280, 255], 4, "BGRX"),
+            2 => {
+                let [r, g, b, reserved] = i.masks;
+                let mut used = reserved;
+                for m in [r, g, b] {
+                    if m == 0 || used & m != 0 {
+                        return None;
+                    }
+                    let bits = m >> m.trailing_zeros();
+                    if bits & bits.wrapping_add(1) != 0 {
+                        return None;
+                    }
+                    used |= m;
+                }
+                match used {
+                    0xffff => ([r, g, b], 2, "MASK16"),
+                    0xffffffff => ([r, g, b], 4, "MASK32"),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            masks,
+            bytes,
+            label,
+        })
+    }
+    fn encode(self, c: u32) -> u32 {
+        let mut word = 0;
+        for (m, shift) in self.masks.into_iter().zip([16, 8, 0]) {
+            let offset = m.trailing_zeros();
+            let max = (m >> offset) as u64;
+            let value = ((c >> shift) & 255) as u64;
+            word |= (((value * max + 127) / 255) as u32) << offset;
+        }
+        word
+    }
 }
 
 const MINT: u32 = 0x57e6bf;
 const WHITE: u32 = 0xf0f6ff;
 const DIM: u32 = 0xa7bad4;
 impl Screen {
+    // Caller guarantees the aperture is mapped and writable for this screen's lifetime.
+    unsafe fn from_mode(base: usize, size: usize, i: &Info) -> Option<Self> {
+        let pixels = Pixels::parse(i)?;
+        let (w, h, stride) = (i.width as usize, i.height as usize, i.stride as usize);
+        let len = stride.checked_mul(h)?.checked_mul(pixels.bytes)?;
+        if w < 320
+            || h < 200
+            || stride < w
+            || len > size
+            || len > isize::MAX as usize
+            || base == 0
+            || base % pixels.bytes != 0
+            || base.checked_add(len).is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            base,
+            stride,
+            w,
+            h,
+            pixels,
+        })
+    }
+    pub fn format(self) -> (&'static str, usize) {
+        (self.pixels.label, self.stride)
+    }
     fn rect(self, x: usize, y: usize, w: usize, h: usize, c: u32) {
-        let color = if self.rgb { c.swap_bytes() >> 8 } else { c };
-        for row in y..(y + h).min(self.h) {
-            for col in x..(x + w).min(self.w) {
-                // The GOP aperture and pitch were validated before the handoff.
+        let color = self.pixels.encode(c);
+        let right = x.saturating_add(w).min(self.w);
+        let bottom = y.saturating_add(h).min(self.h);
+        if x >= right || y >= bottom {
+            return;
+        }
+        for row in y..bottom {
+            for col in x..right {
+                let index = row * self.stride + col;
+                // Bounds follow from checked byte length, stride and clipped edges.
                 unsafe {
-                    ptr::write_volatile((self.base as *mut u32).add(row * self.stride + col), color)
+                    if self.pixels.bytes == 2 {
+                        (self.base as *mut u16)
+                            .add(index)
+                            .write_volatile(color as u16)
+                    } else {
+                        (self.base as *mut u32).add(index).write_volatile(color)
+                    }
                 }
             }
+        }
+    }
+    fn disc(self, x: usize, y: usize, r: u16, c: u32) {
+        let r = i64::from(r);
+        for dy in -r..=r {
+            let Some(row) = y.checked_add_signed(dy as isize) else {
+                continue;
+            };
+            let mut dx = r;
+            while dx * dx + dy * dy > r * r {
+                dx -= 1;
+            }
+            let left = x.saturating_sub(dx as usize);
+            let right = x.saturating_add(dx as usize).saturating_add(1);
+            self.rect(left, row, right - left, 1, c);
         }
     }
     fn line(self, x: usize, y: usize, s: usize, c: u32, args: fmt::Arguments) {
@@ -103,7 +190,7 @@ impl Screen {
             y + 26 * s,
             s,
             DIM,
-            format_args!("KERNEL / 00006"),
+            format_args!("KERNEL / 00007"),
         );
         for (row, msg) in [
             "AMD64  /  UEFI 64",
@@ -142,6 +229,16 @@ impl Screen {
             MINT,
             format_args!("LARGEST {} MIB", largest),
         );
+        self.line(
+            x + 135 * s,
+            y + 121 * s,
+            s,
+            DIM,
+            format_args!("{} / PITCH {}", self.pixels.label, self.stride),
+        );
+        for (i, color) in [0xff626a, 0x57e6bf, 0x629fff].into_iter().enumerate() {
+            self.disc(x + (238 + 14 * i) * s, y + 24 * s, (4 * s) as u16, color);
+        }
         self.rect(x, y + 140 * s, 272 * s, s, 0x334560);
     }
     pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
@@ -150,7 +247,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("VEYRA / 00006"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("VEYRA / 00007"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.line(x, y + 65 * s, s, 0xff727c, reason);
         self.line(x, y + 84 * s, s, WHITE, location);
@@ -244,3 +341,89 @@ const FONT: [[u8; 7]; 42] = [
     [0, 0, 0, 31, 0, 0, 0],
     [0, 0, 0, 0, 0, 0, 31],
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mode(format: u32) -> Info {
+        Info {
+            version: 0,
+            width: 320,
+            height: 200,
+            stride: 323,
+            format,
+            masks: [0xf800, 0x7e0, 31, 0],
+        }
+    }
+    #[test]
+    fn channel_order() {
+        for (f, want) in [(0, 0x563412), (1, 0x123456)] {
+            assert_eq!(Pixels::parse(&mode(f)).unwrap().encode(0x123456), want);
+        }
+    }
+    #[test]
+    fn ten_bit() {
+        let mut i = mode(2);
+        i.masks = [0x3ff00000, 0xffc00, 1023, 0xc0000000];
+        let p = Pixels::parse(&i).unwrap();
+        assert_eq!(p.encode(0xffffff), 0x3fffffff);
+        assert_eq!(p.encode(0xff0000), 0x3ff00000);
+    }
+    #[test]
+    fn rejects_bad_formats() {
+        assert!(Pixels::parse(&mode(3)).is_none());
+        for masks in [
+            [0, 1, 2, 0],
+            [1, 1, 2, 0],
+            [5, 2, 8, 0xfff0],
+            [255, 65280, 16711680, 0],
+            [0xf800, 0x7e0, 31, 1],
+        ] {
+            let mut i = mode(2);
+            i.masks = masks;
+            assert!(Pixels::parse(&i).is_none());
+        }
+    }
+    #[test]
+    fn bounds() {
+        let mut i = mode(1);
+        for (base, size) in [
+            (0, 300000),
+            (1, 300000),
+            (4, 258399),
+            (usize::MAX - 3, 300000),
+        ] {
+            assert!(unsafe { Screen::from_mode(base, size, &i) }.is_none());
+        }
+        i.stride = 319;
+        assert!(unsafe { Screen::from_mode(4, 300000, &i) }.is_none());
+        i.stride = u32::MAX;
+        i.height = u32::MAX;
+        assert!(unsafe { Screen::from_mode(4, usize::MAX, &i) }.is_none());
+    }
+    #[test]
+    fn rgb565_clipping() {
+        let mut v = vec![0xabcd_u16; 323 * 200 + 1];
+        let s =
+            unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 2, &mode(2)) }.unwrap();
+        s.rect(319, 199, usize::MAX, usize::MAX, 0x00ff00);
+        s.rect(usize::MAX, 1, 10, 10, 0xffffff);
+        assert_eq!(v[199 * 323 + 319], 0x7e0);
+        assert_eq!(v.iter().filter(|&&c| c != 0xabcd).count(), 1);
+    }
+    #[test]
+    fn padded_surface() {
+        let mut v = vec![0_u32; 323 * 200 + 1];
+        let s =
+            unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
+        s.disc(0, 0, 3, 0xff0000);
+        assert_eq!(v[0], 0xff0000);
+        assert_eq!(v[3], 0xff0000);
+        assert_eq!(v[4], 0);
+        s.draw("TEST", 208, 114, 163);
+        assert!(v[..323 * 200]
+            .chunks_exact(323)
+            .all(|row| row[320..] == [0; 3]));
+        assert_eq!(v[323 * 200], 0);
+    }
+}

@@ -27,3 +27,10 @@ assert int(start,16)%4096 == 0
 assert re.search(r"pages: reserved=\d+ loader=\d+ boot_services=\d+ runtime=\d+ acpi=\d+ mmio=\d+ unusable=\d+", log)
 region = im.crop((x+135*s,y+104*s,x+272*s,y+111*s))
 assert {rgb:n for n,rgb in region.getcolors()}.get((87,230,191),0) > 60*s*s
+
+layout = re.search(r"format=(RGBX|BGRX|MASK32|MASK16) pitch_pixels=(\d+)", log)
+assert layout and int(layout[2]) >= im.width
+for i, color in enumerate([(255,98,106),(87,230,191),(98,159,255)]):
+    cx, cy = x+(238+14*i)*s, y+24*s
+    assert im.getpixel((cx, cy)) == color
+    assert im.getpixel((cx+5*s, cy)) == (11,19,34)

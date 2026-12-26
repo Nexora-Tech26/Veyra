@@ -203,6 +203,12 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         for (i, v) in [id.ebx, id.edx, id.ecx].iter().enumerate() {
             name[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
+        let (format, pitch) = s.format();
+        log(
+            Info,
+            "display",
+            format_args!("format={} pitch_pixels={}", format, pitch),
+        );
         s.draw(
             core::str::from_utf8(&name).unwrap_or("UNKNOWN"),
             memory.free_pages / 256,
