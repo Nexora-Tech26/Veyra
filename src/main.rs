@@ -197,6 +197,32 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         ),
     );
     serial(b"\r\nVEYRA_BOOTINFO_V1_OK\r\n");
+    use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
+    let max = __cpuid(0).eax;
+    let ext = __cpuid(0x80000000).eax;
+    if max >= 1 {
+        let f = __cpuid(1);
+        let avx = f.ecx & (1 << 28) != 0;
+        let osxsave = f.ecx & (1 << 27) != 0;
+        let avx_active = avx && osxsave && (_xgetbv(0) & 6 == 6);
+        let avx2 = max >= 7 && __cpuid_count(7, 0).ebx & (1 << 5) != 0;
+        let nx = ext >= 0x80000001 && __cpuid(0x80000001).edx & (1 << 20) != 0;
+        log(Info, "cpu", format_args!("SSE={} SSE2={} SSE3={} SSSE3={} SSE4.1={} SSE4.2={} AES={} NX={} AVX={} AVX2={} AVX_ACTIVE={} AVX2_ACTIVE={}",
+            f.edx & (1<<25)!=0, f.edx & (1<<26)!=0, f.ecx & 1!=0,
+            f.ecx & (1<<9)!=0, f.ecx & (1<<19)!=0, f.ecx & (1<<20)!=0,
+            f.ecx & (1<<25)!=0, nx, avx, avx2, avx_active, avx2 && avx_active));
+    }
+    if ext >= 0x80000004 {
+        let mut brand = [0u8; 48];
+        for i in 0..3 {
+            let b = __cpuid(0x80000002 + i as u32);
+            for (j, v) in [b.eax,b.ebx,b.ecx,b.edx].iter().enumerate() {
+                let p = i*16+j*4;
+                brand[p..p+4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        log(Info,"cpu",format_args!("Model: {}",core::str::from_utf8(&brand).unwrap_or("UNKNOWN").trim_matches(char::from(0)).trim()));
+    }
     if let Some(s) = info.framebuffer {
         let id = core::arch::x86_64::__cpuid(0);
         let mut name = [0u8; 12];
