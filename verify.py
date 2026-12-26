@@ -42,3 +42,6 @@ assert "Installed 256 fatal vector handlers" in log
 assert "bytes=16384 TSS size=104 active=true" in log
 
 assert "PIC masks master=0xff slave=0xff" in log
+
+assert "RTC valid" in log
+assert "TSC=" in log
