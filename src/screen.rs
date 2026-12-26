@@ -201,66 +201,26 @@ impl Screen {
     }
     pub fn draw(self, cpu: &str, mib: u64, entries: usize, largest: u64) {
         let s = (self.w / 320).min(self.h / 200).min(4);
-        let x = (self.w - 272 * s) / 2;
-        let y = (self.h - 160 * s) / 2;
+        let x = (self.w - 288 * s) / 2;
+        let y = (self.h - 184 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x0b1322);
-        self.rect(x, y, 24 * s, 3 * s, MINT);
-        self.line(x, y + 13 * s, 3 * s, WHITE, format_args!("VEYRA"));
-        self.line(
-            x + 107 * s,
-            y + 26 * s,
-            s,
-            DIM,
-            format_args!("Kernel / 00008"),
-        );
-        for (row, msg) in [
-            "AMD64  /  UEFI 64",
-            "BootInfo v1 valid",
-            "Framebuffer ready",
-            "Boot test complete",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let dy = y + [49, 104, 121, 153][row] * s;
-            self.rect(x, dy + s, 5 * s, 5 * s, if row == 0 { DIM } else { MINT });
-            self.line(x + 12 * s, dy, s, WHITE, format_args!("{}", msg));
+        self.rect(x, y, 288 * s, 32 * s, 0x17263b);
+        self.line(x + 8*s, y + 5*s, 2*s, WHITE, format_args!("Veyra"));
+        self.line(x + 8*s, y + 22*s, s, DIM, format_args!("Velix Kernel / 00009"));
+        self.line(x + 180*s, y + 8*s, s, MINT, format_args!("AMD64 UEFI"));
+        for offset in [38, 72, 106, 140] {
+            self.rect(x, y + offset*s, 288*s, 30*s, 0x17263b);
+            self.rect(x, y + offset*s, 2*s, 30*s, MINT);
         }
-        self.line(
-            x,
-            y + 66 * s,
-            s,
-            DIM,
-            format_args!("CPU: {}  /  {} MiB free", cpu, mib),
-        );
-        self.line(
-            x,
-            y + 83 * s,
-            s,
-            DIM,
-            format_args!(
-                "Display: {} x {}  /  {} map entries",
-                self.w, self.h, entries
-            ),
-        );
-        self.line(
-            x + 135 * s,
-            y + 104 * s,
-            s,
-            MINT,
-            format_args!("Largest: {} MiB", largest),
-        );
-        self.line(
-            x + 135 * s,
-            y + 121 * s,
-            s,
-            DIM,
-            format_args!("{} / pitch {}", self.pixels.label, self.stride),
-        );
-        for (i, color) in [0xff626a, 0x57e6bf, 0x629fff].into_iter().enumerate() {
-            self.disc(x + (238 + 14 * i) * s, y + 24 * s, (4 * s) as u16, color);
-        }
-        self.rect(x, y + 140 * s, 272 * s, s, 0x334560);
+        self.line(x+8*s,y+42*s,s,MINT,format_args!("PROCESSOR"));
+        self.line(x+8*s,y+55*s,s,WHITE,format_args!("{}",cpu));
+        self.line(x+8*s,y+76*s,s,MINT,format_args!("MEMORY"));
+        self.line(x+8*s,y+89*s,s,WHITE,format_args!("Free {} MiB / Largest {} MiB",mib,largest));
+        self.line(x+8*s,y+110*s,s,MINT,format_args!("DISPLAY"));
+        self.line(x+8*s,y+123*s,s,WHITE,format_args!("{}x{} / {} / Pitch {}",self.w,self.h,self.pixels.label,self.stride));
+        self.line(x+8*s,y+144*s,s,MINT,format_args!("BOOT INFO v1 VALID"));
+        self.line(x+8*s,y+157*s,s,WHITE,format_args!("Memory map entries: {}",entries));
+        self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot test complete"));
     }
     pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
         let s = (self.w / 320).min(self.h / 200).min(4);
@@ -268,7 +228,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Veyra / 00008"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00009"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
