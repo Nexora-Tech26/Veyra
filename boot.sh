@@ -53,8 +53,9 @@ trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true; if [[ $mode != norma
 for i in {1..300}; do
  sleep .1
  kill -0 "$pid" || break
- if grep -Eq 'VEYRA_(NESTED_FAULT|BOOT_ERROR)' "$log"; then break; fi
- if tr -d '\r' <"$log" | grep -Fxq "$marker"; then
+ snapshot=$(tr -d "\r" <"$log")
+ if grep -Eq 'VEYRA_(NESTED_FAULT|BOOT_ERROR)' <<<"$snapshot"; then break; fi
+ if grep -Fxq "$marker" <<<"$snapshot"; then
     cat "$log"
     echo "screendump out/screen.ppm" >&3
     sleep 1
@@ -68,7 +69,7 @@ for i in {1..300}; do
     fi
     exit 0
  fi
- if grep -Eq 'VEYRA_(PANIC|EXCEPTION|KERNEL_BOOT_OK)' "$log"; then break; fi
+ if grep -Eq 'VEYRA_(PANIC|EXCEPTION|KERNEL_BOOT_OK)' <<<"$snapshot"; then break; fi
 done
 cat "$log"
 exit 1
