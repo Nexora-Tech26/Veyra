@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00034_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00034_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00035_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00035_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -105,3 +105,8 @@ assert directory[2] != directory[3]
 
 roots = re.search(r"RSDP revision=2 checksums=ok rsdt=(0x[0-9a-f]+) xsdt=(0x[0-9a-f]+)", log)
 assert roots and int(roots[2], 16) != 0, "missing verified extended RSDP"
+
+for root_name in ("XSDT", "RSDT"):
+    report = re.search(root_name + r" entries=(\d+) rejected=0 MADT=(0x[0-9a-f]+) FADT=(0x[0-9a-f]+) HPET=(0x[0-9a-f]+)", log)
+    assert report and int(report[1]) >= 3, root_name
+    assert all(int(address, 16) for address in report.groups()[1:]), root_name

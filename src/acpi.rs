@@ -1,4 +1,4 @@
-//! RSDP discovery. Root addresses are reported but not followed.
+//! RSDP discovery. Bounded reads through the inherited identity map.
 #[derive(Debug, PartialEq)]
 pub struct Roots {
     pub revision: u8,
@@ -32,7 +32,7 @@ pub fn parse(bytes: &[u8]) -> Result<Roots, &'static str> {
 }
 
 // Caller supplies the validated UEFI map and inherited identity mapping.
-pub unsafe fn inspect(addr: u64, map: &[u8], stride: usize) -> Result<Roots, &'static str> {
+fn extent(addr: u64, map: &[u8], stride: usize) -> Result<usize, &'static str> {
     if addr < 4096 || addr >= (1 << 47) { return Err("missing or invalid address"); }
     let available = map.chunks_exact(stride).find_map(|d| {
         let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
@@ -44,6 +44,11 @@ pub unsafe fn inspect(addr: u64, map: &[u8], stride: usize) -> Result<Roots, &'s
             Some((end - addr) as usize)
         } else { None }
     }).ok_or("outside readable firmware memory")?;
+    Ok(available)
+}
+
+pub unsafe fn inspect(addr: u64, map: &[u8], stride: usize) -> Result<Roots, &'static str> {
+    let available = extent(addr, map, stride)?;
     let mut buf = [0u8; 256];
     let mut len = 20;
     for offset in 0..buf.len() {
@@ -85,4 +90,75 @@ fn legacy_extended_and_corruption() {
     assert_eq!(parse(&b), Err("legacy checksum"));
     b[0] = 0;
     assert_eq!(parse(&b), Err("signature"));
+}
+
+const HEADER: usize = 36;
+
+fn header(available: usize, mut byte: impl FnMut(usize) -> u8) -> Result<([u8; 4], usize), &'static str> {
+    if available < HEADER { return Err("short SDT"); }
+    let sig = core::array::from_fn(|i| byte(i));
+    let len = u32::from_le_bytes(core::array::from_fn(|i| byte(i+4))) as usize;
+    if !(HEADER..=available.min(65536)).contains(&len) { return Err("SDT length"); }
+    if (0..len).fold(0u8, |sum, i| sum.wrapping_add(byte(i))) != 0 {
+        return Err("SDT checksum");
+    }
+    Ok((sig, len))
+}
+
+fn entries(sig: [u8;4], len: usize, width: usize) -> Result<usize, &'static str> {
+    let name = match width { 4 => *b"RSDT", 8 => *b"XSDT", _ => return Err("width") };
+    if sig != name { return Err("root signature"); }
+    let bytes = len.checked_sub(HEADER).ok_or("short root")?;
+    if bytes == 0 || bytes % width != 0 || bytes / width > 256 { return Err("root layout"); }
+    Ok(bytes / width)
+}
+
+#[derive(Default)]
+pub struct Inventory {
+    pub count: usize,
+    pub rejected: usize,
+    pub madt: u64,
+    pub fadt: u64,
+    pub hpet: u64,
+}
+
+// Firmware tables must remain stable and identity mapped for this scan.
+pub unsafe fn scan(addr: u64, width: usize, map: &[u8], stride: usize) -> Result<Inventory, &'static str> {
+    let read = |base: u64, i: usize| core::ptr::read_volatile((base + i as u64) as *const u8);
+    let inspect_table = |base| header(extent(base, map, stride)?, |i| read(base, i));
+    let (sig, len) = inspect_table(addr)?;
+    let count = entries(sig, len, width)?;
+    let mut result = Inventory { count, ..Default::default() };
+    for n in 0..count {
+        let mut bytes = [0u8; 8];
+        for i in 0..width { bytes[i] = read(addr, HEADER + n * width + i); }
+        let child = u64::from_le_bytes(bytes);
+        match inspect_table(child) {
+            Ok((tag, _)) => match &tag {
+                b"APIC" => result.madt = child,
+                b"FACP" => result.fadt = child,
+                b"HPET" => result.hpet = child,
+                _ => {}
+            },
+            Err(_) => result.rejected += 1,
+        }
+    }
+    Ok(result)
+}
+
+#[test]
+fn sdt_validation() {
+    let mut data = [0u8; 44];
+    data[..4].copy_from_slice(b"XSDT");
+    data[4] = 44;
+    data[9] = data.iter().fold(0u8, |a, b| a.wrapping_sub(*b));
+    assert_eq!(header(44, |i| data[i]), Ok((*b"XSDT", 44)));
+    assert!(header(43, |i| data[i]).is_err());
+    data[43] ^= 1;
+    assert!(header(44, |i| data[i]).is_err());
+    assert_eq!(entries(*b"RSDT", 44, 4), Ok(2));
+    assert_eq!(entries(*b"XSDT", 44, 8), Ok(1));
+    assert!(entries(*b"RSDT", 44, 8).is_err());
+    assert!(entries(*b"XSDT", 43, 8).is_err());
+    assert!(entries(*b"XSDT", 36+257*8, 8).is_err());
 }

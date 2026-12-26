@@ -280,9 +280,19 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         fw.tables.min(4096), t.acpi.0, t.acpi.1, t.smbios.0, t.smbios.1));
     if fw.tables > 4096 { log(Warn, "tables", format_args!("Directory scan capped at 4096")); }
     match acpi::inspect(t.acpi.1, info.map, info.stride) {
-        Ok(root) => log(Info, "acpi", format_args!(
+        Ok(root) => { log(Info, "acpi", format_args!(
             "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
-            root.revision, root.rsdt, root.xsdt)),
+            root.revision, root.rsdt, root.xsdt));
+            for (name, addr, width) in [("XSDT", root.xsdt, 8), ("RSDT", root.rsdt as u64, 4)] {
+                if addr == 0 { continue; }
+                match acpi::scan(addr, width, info.map, info.stride) {
+                    Ok(tables) => log(Info, "acpi", format_args!(
+                        "{} entries={} rejected={} MADT={:#x} FADT={:#x} HPET={:#x}",
+                        name, tables.count, tables.rejected, tables.madt, tables.fadt, tables.hpet)),
+                    Err(reason) => log(Warn, "acpi", format_args!("{} skipped: {}", name, reason)),
+                }
+            }
+        },
         Err(reason) => log(Warn, "acpi", format_args!("RSDP skipped: {}", reason)),
     }
     progress.advance(Stage::Map).unwrap();
@@ -475,7 +485,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00034_READY\r\n");
+    serial(b"\r\nVEYRA_PART00035_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
