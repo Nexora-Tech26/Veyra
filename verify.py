@@ -36,3 +36,5 @@ assert 'PE=true PG=true PAE=true LMA=true' in log
 
 assert re.search(r'\[INFO\] \[descriptor\] GDT base=0x[0-9a-f]+ limit=\d+ IDT base=0x[0-9a-f]+ limit=\d+ entries=256', log)
 assert re.search(r'\[INFO\] \[descriptor\] CS=.* CPL=0', log)
+
+assert "Installed 256 fatal vector handlers" in log
