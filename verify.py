@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00033_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00033_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00034_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00034_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -102,3 +102,6 @@ directory = re.search(r"\[tables\] scanned=(\d+) acpi_guid=2 rsdp=(0x[0-9a-f]+) 
 assert directory and directory[1] == firmware[2], "expected ACPI and SMBIOS in QEMU"
 assert int(directory[2], 16) and int(directory[3], 16)
 assert directory[2] != directory[3]
+
+roots = re.search(r"RSDP revision=2 checksums=ok rsdt=(0x[0-9a-f]+) xsdt=(0x[0-9a-f]+)", log)
+assert roots and int(roots[2], 16) != 0, "missing verified extended RSDP"

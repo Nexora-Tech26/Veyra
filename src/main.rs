@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 mod boot;
+mod acpi;
 mod init;
 use init::Stage;
 mod heap;
@@ -278,6 +279,12 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "tables", format_args!("scanned={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
         fw.tables.min(4096), t.acpi.0, t.acpi.1, t.smbios.0, t.smbios.1));
     if fw.tables > 4096 { log(Warn, "tables", format_args!("Directory scan capped at 4096")); }
+    match acpi::inspect(t.acpi.1, info.map, info.stride) {
+        Ok(root) => log(Info, "acpi", format_args!(
+            "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
+            root.revision, root.rsdt, root.xsdt)),
+        Err(reason) => log(Warn, "acpi", format_args!("RSDP skipped: {}", reason)),
+    }
     progress.advance(Stage::Map).unwrap();
     let mut mapped = 0u8;
     // The inherited UEFI identity map must still be active. Restrict reads
@@ -468,7 +475,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00033_READY\r\n");
+    serial(b"\r\nVEYRA_PART00034_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
