@@ -161,7 +161,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "cpu", format_args!("CR0={:#x} CR3={:#x} CR4={:#x} EFER={:#x}", cr0, cr3, cr4, efer));
     log(Info, "cpu", format_args!("PE={} PG={} PAE={} LMA={} NXE={} LA57={}", cr0 & 1 != 0, cr0 & (1<<31) != 0, cr4 & (1<<5) != 0, efer & (1<<10) != 0, efer & (1<<11) != 0, cr4 & (1<<12) != 0));
     log(Info, "kernel", format_args!("Entered AMD64 kernel"));
-    log(Info, "idt", format_args!("Installed vectors 3 and 6"));
+    log(Info, "idt", format_args!("Installed 256 fatal vector handlers"));
     if cfg!(feature = "test-panic") {
         panic!("CONTROLLED PANIC TEST")
     }
