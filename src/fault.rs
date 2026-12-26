@@ -1343,13 +1343,13 @@ static mut IDT: Table = Table([0; 256]);
 
 // Called once on the bootstrap CPU with interrupts disabled after EFI exit.
 pub unsafe fn install() {
-    let cs: u16;
-    asm!("mov {0:x}, cs",out(reg) cs,options(nostack,nomem));
+    install_gdt();
+    let cs: u16 = 8;
     for n in 0..256 {
         let handler = veyra_vectors[n];
         let addr = handler as u128;
         IDT.0[n] =
-            (addr & 0xffff) | ((cs as u128) << 16) | (0x8eu128 << 40) | ((addr & !0xffff) << 32);
+            (addr & 0xffff) | ((cs as u128) << 16) | (0x8eu128 << 40) | (if n == 8 {1u128 << 32} else {0}) | ((addr & !0xffff) << 32);
     }
     let idtr = Idtr {
         limit: 4095,
@@ -1374,6 +1374,19 @@ struct TaskState {
 pub fn stack_info() {
     let base = core::ptr::addr_of!(EMERGENCY_STACK) as u64;
     let top = base + 16384;
-    log(crate::Info,"stack",format_args!("emergency base={:#x} top={:#x} bytes=16384 TSS size={} active=false",base,top,core::mem::size_of::<TaskState>()));
+    log(crate::Info,"stack",format_args!("emergency base={:#x} top={:#x} bytes=16384 TSS size={} active=true",base,top,core::mem::size_of::<TaskState>()));
 }
 const _: [();104] = [();core::mem::size_of::<TaskState>()];
+
+static mut GDT: [u64; 5] = [0, 0x00af9a000000ffff, 0x00cf92000000ffff, 0, 0];
+static mut TSS: TaskState = TaskState { reserved0:0, rsp:[0;3], reserved1:0, ist:[0;7], reserved2:0, reserved3:0, iomap:104 };
+unsafe fn install_gdt() {
+    let top = core::ptr::addr_of!(EMERGENCY_STACK) as u64 + 16384;
+    core::ptr::addr_of_mut!(TSS.ist).cast::<u64>().write_unaligned(top);
+    let base = core::ptr::addr_of!(TSS) as u64;
+    GDT[3] = 103 | ((base & 0xffffff) << 16) | (0x89u64 << 40) | (((base >> 24) & 0xff) << 56);
+    GDT[4] = base >> 32;
+    let gdtr = Idtr { limit:39, base:core::ptr::addr_of!(GDT) as u64 };
+    asm!("lgdt [{}]", in(reg) &gdtr, options(nostack));
+    asm!("push 8", "lea rax, [rip + 2f]", "push rax", "retfq", "2:", "mov ax, 16", "mov ss, ax", "mov ds, ax", "mov es, ax", "mov ax, 24", "ltr ax", out("rax") _);
+}
