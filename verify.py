@@ -30,3 +30,6 @@ layout = re.search(r"format=(RGBX|BGRX|MASK32|MASK16) pitch_pixels=(\d+)", log)
 assert layout and int(layout[2]) >= im.width
 
 assert re.search(r'\[INFO\] \[cpu\] SSE=(true|false).*AVX2_ACTIVE=(true|false)', log)
+
+assert re.search(r'\[INFO\] \[cpu\] CR0=0x[0-9a-f]+ CR3=0x[0-9a-f]+ CR4=0x[0-9a-f]+ EFER=0x[0-9a-f]+', log)
+assert 'PE=true PG=true PAE=true LMA=true' in log
