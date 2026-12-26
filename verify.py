@@ -54,3 +54,8 @@ count, pages, first = (int(value, 0) for value in plan.groups())
 free = int(re.search(r"free_pages=(\d+)", log)[1])
 assert 0 < count <= 256 and 0 < pages <= free and free - pages <= 256
 assert first >= 2**20 and first % 4096 == 0
+
+allocation = re.search(r"allocated=2 a=(0x[0-9a-f]+) b=(0x[0-9a-f]+) remaining=(\d+)", log)
+assert allocation
+a, b, remaining = (int(value, 0) for value in allocation.groups())
+assert a == first < b and b % 4096 == 0 and remaining == pages - 2

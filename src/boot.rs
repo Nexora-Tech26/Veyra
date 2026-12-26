@@ -297,3 +297,49 @@ mod tests {
         assert_eq!(info(&data).validate().err(), Some(Error::TooFragmented));
     }
 }
+
+// Single-owner early allocator. Consume the plan so this cursor cannot be reset.
+pub struct Frames {
+    plan: Plan,
+    index: usize,
+    pub remaining: u64,
+}
+
+impl Plan {
+    pub fn into_frames(self) -> Frames {
+        let remaining = self.regions().iter().map(|r| (r.end - r.start) / 4096).sum();
+        Frames { plan: self, index: 0, remaining }
+    }
+}
+
+impl Frames {
+    pub fn allocate(&mut self) -> Option<u64> {
+        if self.index == self.plan.count {
+            return None;
+        }
+        let r = &mut self.plan.regions[self.index];
+        let address = r.start;
+        r.start += 4096;
+        if r.start == r.end {
+            self.index += 1;
+        }
+        self.remaining -= 1;
+        Some(address)
+    }
+}
+
+#[test]
+fn frames_skip_holes_and_stop() {
+    assert_eq!(Plan::default().into_frames().allocate(), None);
+    let mut plan = Plan::default();
+    plan.append(0x100000, 0x102000).unwrap();
+    plan.append(0x104000, 0x105000).unwrap();
+    let mut frames = plan.into_frames();
+    assert_eq!(frames.remaining, 3);
+    for expected in [0x100000, 0x101000, 0x104000] {
+        assert_eq!(frames.allocate(), Some(expected));
+    }
+    assert_eq!(frames.allocate(), None);
+    assert_eq!(frames.allocate(), None);
+    assert_eq!(frames.remaining, 0);
+}

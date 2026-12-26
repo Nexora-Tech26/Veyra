@@ -221,6 +221,11 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
         regions.len(), pages, regions.first().map_or(0, |r| r.start)));
+    let mut frames = memory.plan.into_frames();
+    let a = frames.allocate().expect("No first physical frame");
+    let b = frames.allocate().expect("No second physical frame");
+    assert!(a < b && a % 4096 == 0 && b % 4096 == 0);
+    log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     log(
         Info,
         "memory",
