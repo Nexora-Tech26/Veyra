@@ -63,3 +63,8 @@ assert a == first < b and b % 4096 == 0 and remaining == pages - 2
 assert f"reused={a:#x} double_free=rejected remaining={remaining}" in log
 
 assert f"used=2 free={pages-2} alloc=3 release=1" in log
+
+for area in ("code", "stack"):
+    mapping = re.search(rf"\[paging\] {area} va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+) size=(\d+) levels=([45])", log)
+    assert mapping, area
+    assert mapping[1] == mapping[2] and int(mapping[3]) in (4096, 2**21, 2**30)

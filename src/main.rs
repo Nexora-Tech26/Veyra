@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 mod boot;
+mod paging;
 mod fault;
 mod logger;
 use logger::{log, Level::*};
@@ -217,6 +218,28 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             stop()
         }
     };
+    // The inherited UEFI identity map must still be active. Restrict reads
+    // to RAM descriptors in the validated map, excluding MMIO and holes.
+    let read_entry = |addr: u64| {
+        if addr < 4096 || addr >= (1 << 47) { return None; }
+        let ram = info.map.chunks_exact(info.stride).any(|d| {
+            let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
+            let start = u64::from_le_bytes(d[8..16].try_into().unwrap());
+            let count = u64::from_le_bytes(d[24..32].try_into().unwrap());
+            (1..=7).contains(&kind) && start <= addr && addr < start + count * 4096
+        });
+        ram.then(|| core::ptr::read_volatile(addr as *const u64))
+    };
+    let five = cr4 & (1 << 12) != 0;
+    let sp: u64;
+    asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+    for (name, va) in [("code", kernel as *const () as u64), ("stack", sp)] {
+        match paging::translate(cr3, five, va, read_entry) {
+            Some((pa, size)) => log(Info, "paging", format_args!(
+                "{} va={:#x} pa={:#x} size={} levels={}", name, va, pa, size, if five {5} else {4})),
+            None => log(Warn, "paging", format_args!("{} unavailable", name)),
+        }
+    }
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
