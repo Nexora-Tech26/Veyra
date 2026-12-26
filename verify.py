@@ -45,3 +45,5 @@ assert "PIC masks master=0xff slave=0xff" in log
 
 assert "RTC valid" in log
 assert "TSC=" in log
+
+assert "source=CPUID15" in log or "source=raw-tsc frequency unavailable" in log
