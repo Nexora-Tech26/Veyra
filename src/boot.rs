@@ -128,7 +128,10 @@ impl<F> BootInfo<'_, F> {
             let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
             let attr = u64::from_le_bytes(d[32..40].try_into().unwrap());
             // EFI_MEMORY_RUNTIME overrides availability even for conventional pages.
-            let free = kind == 7 && attr & (1 << 63) == 0;
+            // Exclude write/read protected, read-only and UEFI
+            // specific-purpose memory from the ordinary RAM pool.
+            const EXCLUDED: u64 = (1 << 63) | 0x40000 | 0x20000 | 0x2000 | 0x1000;
+            let free = kind == 7 && attr & EXCLUDED == 0;
             if free {
                 summary.plan.append(r.start, r.end)?;
                 if r.start != end || run == 0 {
@@ -243,6 +246,21 @@ mod tests {
         let m = info(&bytes).validate().unwrap();
         assert_eq!((m.runs, m.largest_pages, m.reserved), (2, 1, 1));
     }
+    #[test]
+    fn protected_memory_breaks_free_runs() {
+        for flag in [0x1000u64, 0x2000, 0x20000, 0x40000] {
+            let mut middle = entry(7, 0x101000, 1);
+            middle[32..40].copy_from_slice(&flag.to_le_bytes());
+            let data = [entry(7, 0x100000, 1), middle, entry(7, 0x102000, 1)].concat();
+            let m = info(&data).validate().unwrap();
+            assert_eq!((m.free_pages, m.reserved, m.plan.regions().len()), (2, 1, 2));
+            let mut f = m.plan.into_frames();
+            assert_eq!(f.alloc_page(), Some(0x100000));
+            assert_eq!(f.alloc_page(), Some(0x102000));
+            assert_eq!(f.alloc_page(), None);
+        }
+    }
+
     #[test]
     fn protects_runtime_pages() {
         let mut d = entry(7, 0, 8);
@@ -436,5 +454,36 @@ fn stress_accounting() {
             assert_eq!(f.free_page(page), Err(FreeError::DoubleFree));
         }
         assert_eq!((f.allocations, f.releases, f.remaining), (round*256, round*256, 256));
+    }
+}
+
+impl Frames {
+    // All or nothing: low-memory boots must not lose the first page.
+    pub fn boot_pair(&mut self) -> Option<(u64, u64)> {
+        if self.remaining < 2 { return None; }
+        let a = self.alloc_page()?;
+        let b = self.alloc_page()?;
+        Some((a, b))
+    }
+
+    pub fn balanced(&self, total: u64) -> bool {
+        matches!((total.checked_sub(self.remaining), self.allocations.checked_sub(self.releases)),
+                 (Some(used), Some(net)) if used == net)
+    }
+}
+
+#[test]
+fn low_memory_boot_is_atomic() {
+    for count in 0..=2 {
+        let mut plan = Plan::default();
+        plan.append(0x100000, 0x100000 + count * 4096).unwrap();
+        let mut frames = plan.into_frames();
+        assert_eq!(frames.boot_pair().is_some(), count == 2);
+        if count < 2 {
+            assert_eq!((frames.remaining, frames.allocations), (count, 0));
+        }
+        assert!(frames.balanced(count));
+        frames.releases = 3;
+        assert!(!frames.balanced(count));
     }
 }

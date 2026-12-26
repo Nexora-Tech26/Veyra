@@ -72,3 +72,6 @@ for area in ("code", "stack"):
 assert "[heap] capacity=65536 payload=4101 remaining=57344 aligned=4096 rw=ok oom=rejected" in log
 
 assert "[stress] blocks=64 cycles=256 integrity=ok remaining=45056" in log
+
+assert "VEYRA_BOOT_ERROR" not in log
+assert log.index("[stress] blocks=") < log.index("Memory checks passed: map frames heap") < log.index("[kernel] Boot test complete")

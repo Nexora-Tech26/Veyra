@@ -250,8 +250,12 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
         regions.len(), pages, regions.first().map_or(0, |r| r.start)));
     let mut frames = memory.plan.into_frames();
-    let a = frames.alloc_page().expect("No first physical frame");
-    let b = frames.alloc_page().expect("No second physical frame");
+    let Some((a, b)) = frames.boot_pair() else {
+        log(Error, "pmm", format_args!("Need 2 free pages, available={}", pages));
+        serial(b"\r\nVEYRA_BOOT_ERROR LOW_MEMORY\r\n");
+        if let Some(s) = info.framebuffer { s.error("LOW MEMORY"); }
+        stop()
+    };
     assert!(a < b && a % 4096 == 0 && b % 4096 == 0);
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     frames.free_page(a).unwrap();
@@ -302,8 +306,15 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     assert_eq!((block[0], block[4095]), (0x5a, 0xa5));
     log(Info, "stress", format_args!("blocks={} cycles=256 integrity=ok remaining={}",
         samples.len(), heap.remaining()));
+    if !frames.balanced(pages) || frames.remaining != pages - 2 || heap.remaining() != 45056 {
+        log(Error, "boot", format_args!("Memory accounting mismatch pages={} free={} heap={}",
+            pages, frames.remaining, heap.remaining()));
+        serial(b"\r\nVEYRA_BOOT_ERROR MEMORY_ACCOUNTING\r\n");
+        if let Some(s) = info.framebuffer { s.error("MEMORY ACCOUNTING"); }
+        stop()
+    }
+    log(Info, "boot", format_args!("Memory checks passed: map frames heap"));
     let used = pages - frames.remaining;
-    assert_eq!(frames.allocations - frames.releases, used);
     log(Info, "pmm", format_args!("used={} free={} alloc={} release={}",
         used, frames.remaining, frames.allocations, frames.releases));
     log(
