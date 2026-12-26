@@ -1,5 +1,5 @@
-# Veyra — Part 00029
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00029-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00030 / Milestone 1
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00030-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -50,3 +50,9 @@ Part 00027 checks 64 heap blocks across 256 frame recycling cycles at boot. Host
 Part 00028 filters protected and specific-purpose RAM, checks the initial two-page reservation and verifies frame and heap accounting before boot completion. COM1 error codes include LOW_MEMORY and MEMORY_ACCOUNTING.
 
 Part 00029 checks boot order from exception setup through platform, map, frames, heap, memory verification and display probe. The COM1 init report distinguishes completed probes from optional capabilities.
+
+## Part 00030 / Velix Milestone 1
+
+The AMD64 UEFI dashboard combines CPU, framebuffer, BootInfo, physical frames, heap and paging diagnostics. COM1 includes RTC, TSC, descriptor tables, IRQ masks, exceptions and the seven-stage report. The M1 marker records completion of initialization, including optional probes. CI requires both mappings and a working display at 256, 384 and 512 MiB and tests panic, invalid opcode and breakpoint separately.
+
+This is a boot diagnostic milestone. It halts after startup. Paging remains read-only, the heap is fixed at 64 KiB and IRQ delivery is disabled. Next focus is boot handoff robustness.

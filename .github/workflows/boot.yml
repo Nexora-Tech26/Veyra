@@ -23,6 +23,9 @@ jobs:
         run: |
           ./boot.sh --build-only
           cp out/BOOTX64.EFI /tmp/first.efi
+          RAM_MIB=384 ./boot.sh
+          cp out/serial.log out/384.log
+          cp out/screen.png out/384.png
           cargo clean
           ./boot.sh
           cmp /tmp/first.efi out/BOOTX64.EFI
@@ -32,13 +35,14 @@ jobs:
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00029-AMD64
+          name: Veyra-Part00030-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00029-AMD64.iso
+            out/Veyra-Part00030-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
+            out/384.*
             out/512.*
             out/screen.png
             out/layout.txt

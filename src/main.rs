@@ -405,6 +405,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             memory.entries,
             memory.largest_pages / 256,
             [used, frames.remaining, frames.allocations, frames.releases],
+            mapped, heap.remaining(),
         );
         log(Info, "display", format_args!("Framebuffer ready"));
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");
@@ -419,6 +420,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
+    serial(b"\r\nVEYRA_M1_PART00030_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

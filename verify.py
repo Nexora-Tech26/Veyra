@@ -80,3 +80,12 @@ summary = re.findall(r"\[init\] stages=7/7 memory=ok mappings=2/2 display=ready 
 assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
+
+assert log.splitlines().count("VEYRA_M1_PART00030_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_M1_PART00030_READY") < log.index("[kernel] Boot test complete")
+assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
+for top in (38,72,106,140):
+    assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
+    for dx in (0,146):
+        panel = im.crop((x+dx*s,y+(top+17)*s,x+(dx+142)*s,y+(top+24)*s))
+        assert list(panel.getdata()).count((240,246,255)) > 20*s*s
