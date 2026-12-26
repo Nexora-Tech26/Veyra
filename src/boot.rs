@@ -1,8 +1,26 @@
 //! Internal handoff between the UEFI entry point and the kernel in one image.
 pub const CAPACITY: usize = 128 * 1024;
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+pub const EXIT_LIMIT: u32 = 3;
+
+// Detect accidental changes between firmware exit and kernel validation.
+pub fn map_checksum(data: &[u8]) -> u32 {
+    data.iter().fold(0x811c9dc5u32, |v, &b| (v ^ b as u32).wrapping_mul(0x01000193))
+}
+
+pub fn header_ok(signature: u64, revision: u32, size: u32, services: bool) -> bool {
+    let (expected, minimum) = if services {
+        (u64::from_le_bytes(*b"BOOTSERV"), 328)
+    } else {
+        (u64::from_le_bytes(*b"IBI SYST"), 104)
+    };
+    signature == expected && revision >> 16 >= 2 && size >= minimum
+}
 pub struct BootInfo<'a, F> {
     pub version: u32,
+    pub uefi_revision: u32,
+    pub exit_attempt: u32,
+    pub checksum: u32,
     pub framebuffer: Option<F>,
     pub map: &'a [u8],
     pub stride: usize,
@@ -12,6 +30,7 @@ pub struct BootInfo<'a, F> {
 #[derive(Debug, PartialEq)]
 pub enum Error {
     Protocol,
+    Integrity,
     Layout,
     Range,
     Overlap,
@@ -89,7 +108,8 @@ fn range(d: &[u8]) -> Result<core::ops::Range<u64>, Error> {
 
 impl<F> BootInfo<'_, F> {
     pub fn validate(&self) -> Result<MemorySummary, Error> {
-        if self.version != VERSION || self.descriptor_version != 1 {
+        if self.version != VERSION || self.descriptor_version != 1
+            || self.uefi_revision >> 16 < 2 || !(1..=EXIT_LIMIT).contains(&self.exit_attempt) {
             return Err(Error::Protocol);
         }
         let data = self.map;
@@ -101,6 +121,9 @@ impl<F> BootInfo<'_, F> {
             || data.len() % step != 0
         {
             return Err(Error::Layout);
+        }
+        if map_checksum(data) != self.checksum {
+            return Err(Error::Integrity);
         }
         let mut summary = MemorySummary {
             entries: data.len() / step,
@@ -169,6 +192,9 @@ mod tests {
     fn info(map: &[u8]) -> BootInfo<'_, ()> {
         BootInfo {
             version: VERSION,
+            uefi_revision: 0x20000,
+            exit_attempt: 1,
+            checksum: map_checksum(map),
             framebuffer: None,
             map,
             stride: 48,
@@ -200,11 +226,29 @@ mod tests {
         }
     }
     #[test]
+    fn validates_handoff() {
+        let data = entry(7, 0x100000, 1);
+        let mut b = info(&data);
+        for attempt in [0, EXIT_LIMIT + 1] {
+            b.exit_attempt = attempt;
+            assert_eq!(b.validate().err(), Some(Error::Protocol));
+        }
+        b.exit_attempt = EXIT_LIMIT;
+        assert!(b.validate().is_ok());
+        b.checksum ^= 1;
+        assert_eq!(b.validate().err(), Some(Error::Integrity));
+        assert!(header_ok(0x5453595320494249, 0x20000, 120, false));
+        assert!(header_ok(0x56524553544f4f42, 0x20000, 376, true));
+        assert!(!header_ok(0x56524553544f4f42, 0x20000, 320, true));
+        assert!(!header_ok(0, 0x20000, 120, false));
+        assert!(!header_ok(0x5453595320494249, 0x10000, 120, false));
+    }
+    #[test]
     fn rejects_versions() {
         let mut b = info(&[0; 48]);
-        b.version = 2;
-        assert_eq!(b.validate().err(), Some(Error::Protocol));
         b.version = 1;
+        assert_eq!(b.validate().err(), Some(Error::Protocol));
+        b.version = VERSION;
         b.descriptor_version = 0;
         assert_eq!(b.validate().err(), Some(Error::Protocol));
     }

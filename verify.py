@@ -2,12 +2,12 @@ from pathlib import Path
 from PIL import Image
 import re
 log = Path("out/serial.log").read_text()
-for message in ["[TRACE] [uefi] Entered EFI stub", "[DEBUG] [boot] BootInfo v1", "[INFO] [display] Framebuffer ready", "[INFO] [kernel] Boot test complete"]:
+for message in ["[TRACE] [uefi] Entered EFI stub", "[DEBUG] [boot] BootInfo v2", "[INFO] [display] Framebuffer ready", "[INFO] [kernel] Boot test complete"]:
     assert message in log, message
 assert re.search(r"\[INFO\] \[memory\] entries=\d+ free_pages=\d+", log)
 assert "[ERROR]" not in log
 
-assert "VEYRA_BOOTINFO_V1_OK" in Path("out/serial.log").read_text().splitlines()
+assert "VEYRA_BOOTINFO_V2_OK" in Path("out/serial.log").read_text().splitlines()
 assert "VEYRA_FRAMEBUFFER_OK" in Path("out/serial.log").read_text().splitlines()
 im = Image.open("out/screen.ppm").convert("RGB")
 im.save("out/screen.png")
@@ -81,11 +81,15 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_M1_PART00030_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_M1_PART00030_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00031_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00031_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
     for dx in (0,146):
         panel = im.crop((x+dx*s,y+(top+17)*s,x+(dx+142)*s,y+(top+24)*s))
         assert list(panel.getdata()).count((240,246,255)) > 20*s*s
+
+handoff = re.search(r"UEFI revision=(0x[0-9a-f]+) exit_attempt=([123]) map_checksum=0x[0-9a-f]{8} verified", log)
+assert handoff and int(handoff[1], 16) >= 0x20000
+assert log.index("BootInfo v2") < handoff.start() < log.index("VEYRA_BOOTINFO_V2_OK")

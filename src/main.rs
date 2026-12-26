@@ -71,6 +71,18 @@ type Map =
 type Exit = unsafe extern "efiapi" fn(usize, usize) -> usize;
 static mut BUFFER: [u64; boot::CAPACITY / 8] = [0; boot::CAPACITY / 8];
 
+// Firmware supplies readable EFI_TABLE_HEADERs. Validate before accessing fields.
+unsafe fn check_header(ptr: *const usize, services: bool) -> u32 {
+    if !ptr.is_null() && ptr.is_aligned() {
+        let fields = *ptr.add(1);
+        if boot::header_ok(*ptr as u64, fields as u32, (fields >> 32) as u32, services) {
+            return fields as u32;
+        }
+    }
+    serial(b"VEYRA_BOOT_ERROR EFI_HEADER\r\n");
+    stop()
+}
+
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     unsafe {
@@ -81,11 +93,17 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     serial(b"\r\n");
     log(Trace, "uefi", format_args!("Entered EFI stub"));
     // UEFI x64 SystemTable.BootServices and BootServices table offsets.
+    let revision = check_header(table, false);
     let services = *table.add(96 / 8) as *const usize;
+    check_header(services, true);
+    if image == 0 || [56, 232, 320].iter().any(|offset| *services.add(*offset / 8) == 0) {
+        serial(b"VEYRA_BOOT_ERROR EFI_SERVICES\r\n");
+        stop()
+    }
     DISPLAY = screen::locate(services);
     let map: Map = core::mem::transmute(*services.add(56 / 8));
     let exit: Exit = core::mem::transmute(*services.add(232 / 8));
-    for attempt in 1..=3 {
+    for attempt in 1..=boot::EXIT_LIMIT {
         let (mut size, mut key, mut stride, mut version) = (boot::CAPACITY, 0, 0, 0);
         let status = map(
             &mut size,
@@ -117,6 +135,9 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(), size);
             kernel(boot::BootInfo {
                 version: boot::VERSION,
+                uefi_revision: revision,
+                exit_attempt: attempt,
+                checksum: boot::map_checksum(bytes),
                 map: bytes,
                 stride,
                 descriptor_version: version,
@@ -230,6 +251,8 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             stop()
         }
     };
+    log(Info, "boot", format_args!("UEFI revision={:#x} exit_attempt={} map_checksum={:#010x} verified",
+        info.uefi_revision, info.exit_attempt, info.checksum));
     progress.advance(Stage::Map).unwrap();
     let mut mapped = 0u8;
     // The inherited UEFI identity map must still be active. Restrict reads
@@ -360,7 +383,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             memory.unusable
         ),
     );
-    serial(b"\r\nVEYRA_BOOTINFO_V1_OK\r\n");
+    serial(b"\r\nVEYRA_BOOTINFO_V2_OK\r\n");
     use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
     let max = __cpuid(0).eax;
     let ext = __cpuid(0x80000000).eax;
@@ -420,7 +443,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_M1_PART00030_READY\r\n");
+    serial(b"\r\nVEYRA_PART00031_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
