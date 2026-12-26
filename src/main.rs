@@ -134,6 +134,23 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
 
 unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     fault::install();
+    let mut gdtr = [0u8; 10];
+    let mut idtr = [0u8; 10];
+    asm!("sgdt [{}]", in(reg) gdtr.as_mut_ptr(), options(nostack, preserves_flags));
+    asm!("sidt [{}]", in(reg) idtr.as_mut_ptr(), options(nostack, preserves_flags));
+    let gdt_limit = u16::from_le_bytes([gdtr[0], gdtr[1]]);
+    let idt_limit = u16::from_le_bytes([idtr[0], idtr[1]]);
+    let gdt_base = u64::from_le_bytes(gdtr[2..].try_into().unwrap());
+    let idt_base = u64::from_le_bytes(idtr[2..].try_into().unwrap());
+    let (cs, ss, ds, es, fs, gs): (u16,u16,u16,u16,u16,u16);
+    asm!("mov {0:x}, cs", out(reg) cs, options(nomem, nostack, preserves_flags));
+    asm!("mov {0:x}, ss", out(reg) ss, options(nomem, nostack, preserves_flags));
+    asm!("mov {0:x}, ds", out(reg) ds, options(nomem, nostack, preserves_flags));
+    asm!("mov {0:x}, es", out(reg) es, options(nomem, nostack, preserves_flags));
+    asm!("mov {0:x}, fs", out(reg) fs, options(nomem, nostack, preserves_flags));
+    asm!("mov {0:x}, gs", out(reg) gs, options(nomem, nostack, preserves_flags));
+    log(Info, "descriptor", format_args!("GDT base={:#x} limit={} IDT base={:#x} limit={} entries={}", gdt_base,gdt_limit,idt_base,idt_limit,(idt_limit as usize+1)/16));
+    log(Info, "descriptor", format_args!("CS={:#x} SS={:#x} DS={:#x} ES={:#x} FS={:#x} GS={:#x} CPL={}",cs,ss,ds,es,fs,gs,cs&3));
     let (cr0, cr3, cr4): (u64, u64, u64);
     asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
     asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
