@@ -1,1 +1,32 @@
-{"project":"Veyra","current":2,"verified":2,"next":3,"build":"local pass","stage":"boot","architectures":["AMD64"],"planned":["ARM64"],"working":["UEFI handoff","COM1","GOP boot screen"],"experimental":["panic banner"],"limitations":["fixed memory map buffer","RGB/BGR GOP only"],"blockers":[],"tests":["QEMU OVMF VGA passed","repeat EFI and ISO hashes matched"]}
+{
+  "project": "Veyra",
+  "current": 3,
+  "verified": 3,
+  "next": 4,
+  "build": "local pass",
+  "stage": "boot",
+  "architectures": [
+    "AMD64"
+  ],
+  "planned": [
+    "ARM64"
+  ],
+  "working": [
+    "UEFI handoff",
+    "COM1",
+    "GOP boot screen",
+    "BootInfo v1"
+  ],
+  "experimental": [
+    "panic banner"
+  ],
+  "limitations": [
+    "fixed memory map buffer",
+    "RGB/BGR GOP only"
+  ],
+  "blockers": [],
+  "tests": [
+    "5 host tests passed",
+    "QEMU AMD64 serial and screen passed"
+  ]
+}

@@ -1,6 +1,7 @@
 from pathlib import Path
 from PIL import Image
 
+assert "VEYRA_BOOTINFO_V1_OK" in Path("out/serial.log").read_text().splitlines()
 assert "VEYRA_FRAMEBUFFER_OK" in Path("out/serial.log").read_text().splitlines()
 im = Image.open("out/screen.ppm").convert("RGB")
 im.save("out/screen.png")

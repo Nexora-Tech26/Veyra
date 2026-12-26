@@ -91,7 +91,7 @@ impl Screen {
     fn line(self, x: usize, y: usize, s: usize, c: u32, args: fmt::Arguments) {
         let _ = Text(self, x, y, s, c).write_fmt(args);
     }
-    pub fn draw(self, cpu: &str, mib: u64) {
+    pub fn draw(self, cpu: &str, mib: u64, entries: usize) {
         let s = (self.w / 320).min(self.h / 200).min(4);
         let x = (self.w - 272 * s) / 2;
         let y = (self.h - 160 * s) / 2;
@@ -103,11 +103,11 @@ impl Screen {
             y + 26 * s,
             s,
             DIM,
-            format_args!("KERNEL / 00002"),
+            format_args!("KERNEL / 00003"),
         );
         for (row, msg) in [
             "AMD64  /  UEFI 64",
-            "KERNEL STARTED",
+            "BOOT INFO V1 VALID",
             "FRAMEBUFFER READY",
             "BOOT TEST COMPLETE",
         ]
@@ -130,7 +130,10 @@ impl Screen {
             y + 83 * s,
             s,
             DIM,
-            format_args!("DISPLAY {} X {}", self.w, self.h),
+            format_args!(
+                "DISPLAY {} X {}  /  MAP {} ENTRIES",
+                self.w, self.h, entries
+            ),
         );
         self.rect(x, y + 140 * s, 272 * s, s, 0x334560);
     }

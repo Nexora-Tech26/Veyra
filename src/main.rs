@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod boot;
 mod screen;
 static mut DISPLAY: Option<screen::Screen> = None;
 use core::{arch::asm, panic::PanicInfo};
@@ -48,7 +49,7 @@ fn panic(_: &PanicInfo) -> ! {
 type Map =
     unsafe extern "efiapi" fn(&mut usize, *mut u64, &mut usize, &mut usize, &mut u32) -> usize;
 type Exit = unsafe extern "efiapi" fn(usize, usize) -> usize;
-static mut BUFFER: [u64; 16384] = [0; 16384];
+static mut BUFFER: [u64; boot::CAPACITY / 8] = [0; boot::CAPACITY / 8];
 
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
@@ -58,7 +59,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     let map: Map = core::mem::transmute(*services.add(56 / 8));
     let exit: Exit = core::mem::transmute(*services.add(232 / 8));
     for _ in 0..3 {
-        let (mut size, mut key, mut stride, mut version) = (131072, 0, 0, 0);
+        let (mut size, mut key, mut stride, mut version) = (boot::CAPACITY, 0, 0, 0);
         if map(
             &mut size,
             core::ptr::addr_of_mut!(BUFFER).cast(),
@@ -69,9 +70,20 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
         {
             break;
         }
+        if size > boot::CAPACITY {
+            break;
+        }
         if exit(image, key) == 0 {
             asm!("cli");
-            kernel(size, stride);
+            // Firmware will never write BUFFER again after successful exit.
+            let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(), size);
+            kernel(boot::BootInfo {
+                version: boot::VERSION,
+                map: bytes,
+                stride,
+                descriptor_version: version,
+                framebuffer: DISPLAY,
+            });
         }
     }
     if let Some(s) = DISPLAY {
@@ -81,23 +93,21 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     stop()
 }
 
-unsafe fn kernel(size: usize, stride: usize) -> ! {
+unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     unsafe {
         for (reg, value) in [(1, 0), (3, 128), (0, 1), (1, 0), (3, 3), (2, 199), (4, 11)] {
             out(0x3f8 + reg, value);
         }
     }
-    if let Some(s) = DISPLAY {
-        let mut pages = 0u64;
-        if stride >= 40 && size <= 131072 {
-            for n in 0..size / stride {
-                let d = core::ptr::addr_of!(BUFFER).cast::<u8>().add(n * stride);
-                // EFI_CONVENTIONAL_MEMORY pages at firmware handoff.
-                if d.cast::<u32>().read_unaligned() == 7 {
-                    pages = pages.saturating_add(d.add(24).cast::<u64>().read_unaligned());
-                }
-            }
+    let Ok(memory) = info.validate() else {
+        if let Some(s) = info.framebuffer {
+            s.error("BOOT INFO INVALID")
         }
+        serial(b"\r\nVEYRA_BOOT_ERROR INVALID_BOOT_INFO\r\n");
+        stop()
+    };
+    serial(b"\r\nVEYRA_BOOTINFO_V1_OK\r\n");
+    if let Some(s) = info.framebuffer {
         let id = core::arch::x86_64::__cpuid(0);
         let mut name = [0u8; 12];
         for (i, v) in [id.ebx, id.edx, id.ecx].iter().enumerate() {
@@ -105,7 +115,8 @@ unsafe fn kernel(size: usize, stride: usize) -> ! {
         }
         s.draw(
             core::str::from_utf8(&name).unwrap_or("UNKNOWN"),
-            pages / 256,
+            memory.free_pages / 256,
+            memory.entries,
         );
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");
     } else {
