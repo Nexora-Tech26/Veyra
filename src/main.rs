@@ -141,6 +141,22 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     asm!("str {0:x}", out(reg) tr, options(nomem, nostack, preserves_flags));
     log(Info,"stack",format_args!("RSP={:#x} RBP={:#x} TR={:#x}",rsp,rbp,tr));
     fault::stack_info();
+    let features = core::arch::x86_64::__cpuid(1);
+    let apic = features.edx & (1<<9) != 0;
+    let x2apic = features.ecx & (1<<21) != 0;
+    log(Info,"irq",format_args!("APIC={} X2APIC={}",apic,x2apic));
+    if apic && features.edx & (1<<5) != 0 {
+        let (lo,hi):(u32,u32);
+        asm!("rdmsr",in("ecx") 0x1bu32,out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
+        let base = ((hi as u64)<<32)|lo as u64;
+        log(Info,"irq",format_args!("LAPIC base={:#x} enabled={} x2mode={} bsp={}",base & 0x000f_ffff_ffff_f000,base & (1<<11)!=0,base & (1<<10)!=0,base & (1<<8)!=0));
+    }
+    out(0x21,0xff);
+    out(0xa1,0xff);
+    let (master,slave):(u8,u8);
+    asm!("in al, dx",in("dx") 0x21u16,out("al") master);
+    asm!("in al, dx",in("dx") 0xa1u16,out("al") slave);
+    log(Info,"irq",format_args!("PIC masks master={:#04x} slave={:#04x}",master,slave));
     let mut gdtr = [0u8; 10];
     let mut idtr = [0u8; 10];
     asm!("sgdt [{}]", in(reg) gdtr.as_mut_ptr(), options(nostack, preserves_flags));
