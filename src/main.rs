@@ -134,6 +134,13 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
 
 unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     fault::install();
+    let (rsp, rbp): (u64,u64);
+    let tr: u16;
+    asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags));
+    asm!("mov {}, rbp", out(reg) rbp, options(nomem, nostack, preserves_flags));
+    asm!("str {0:x}", out(reg) tr, options(nomem, nostack, preserves_flags));
+    log(Info,"stack",format_args!("RSP={:#x} RBP={:#x} TR={:#x}",rsp,rbp,tr));
+    fault::stack_info();
     let mut gdtr = [0u8; 10];
     let mut idtr = [0u8; 10];
     asm!("sgdt [{}]", in(reg) gdtr.as_mut_ptr(), options(nostack, preserves_flags));
