@@ -38,3 +38,5 @@ assert re.search(r'\[INFO\] \[descriptor\] GDT base=0x[0-9a-f]+ limit=\d+ IDT ba
 assert re.search(r'\[INFO\] \[descriptor\] CS=.* CPL=0', log)
 
 assert "Installed 256 fatal vector handlers" in log
+
+assert "bytes=16384 TSS size=104 active=false" in log
