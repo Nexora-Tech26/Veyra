@@ -12,12 +12,61 @@ pub fn header_ok(signature: u64, revision: u32, size: u32, services: bool) -> bo
     let (expected, minimum) = if services {
         (u64::from_le_bytes(*b"BOOTSERV"), 328)
     } else {
-        (u64::from_le_bytes(*b"IBI SYST"), 104)
+        (u64::from_le_bytes(*b"IBI SYST"), 120)
     };
     signature == expected && revision >> 16 >= 2 && size >= minimum
 }
+pub struct Firmware {
+    vendor: [u8; 64],
+    len: usize,
+    pub truncated: bool,
+    pub revision: u32,
+    pub tables: usize,
+}
+
+impl Firmware {
+    // Capture a bounded printable label while the firmware string is live.
+    pub fn capture(revision: u32, tables: usize, mut unit: impl FnMut(usize) -> u16) -> Self {
+        let mut f = Self { vendor: [0; 64], len: 0, truncated: false, revision, tables };
+        for i in 0..64 {
+            let c = unit(i);
+            if c == 0 { return f; }
+            f.vendor[i] = if (32..=126).contains(&c) { c as u8 } else { b'?' };
+            f.len += 1;
+        }
+        f.truncated = true;
+        f
+    }
+
+    pub fn label(&self) -> &str {
+        let name = core::str::from_utf8(&self.vendor[..self.len]).unwrap_or("").trim();
+        if name.is_empty() { "UNKNOWN" } else { name }
+    }
+}
+
+pub fn config_ok(base: usize, count: usize) -> bool {
+    count == 0 || (base != 0 && base % 8 == 0 &&
+        count.checked_mul(24).and_then(|bytes| base.checked_add(bytes)).is_some())
+}
+
+#[test]
+fn firmware_boundaries() {
+    assert_eq!(Firmware::capture(0, 0, |_| 0).label(), "UNKNOWN");
+    let f = Firmware::capture(42, 3, |i| [65, 10, 0xffff, 0][i]);
+    assert_eq!(f.label(), "A??");
+    assert!(!f.truncated);
+    let long = Firmware::capture(1, 0, |i| { assert!(i < 64); 88 });
+    assert!(long.truncated);
+    assert_eq!(long.label().len(), 64);
+    assert!(config_ok(0, 0) && config_ok(4096, 10));
+    assert!(!config_ok(0, 1) && !config_ok(9, 1));
+    assert!(!config_ok(8, usize::MAX) && !config_ok(usize::MAX - 7, 1));
+    assert!(!header_ok(0x5453595320494249, 0x20000, 104, false));
+}
+
 pub struct BootInfo<'a, F> {
     pub version: u32,
+    pub firmware: Firmware,
     pub uefi_revision: u32,
     pub exit_attempt: u32,
     pub checksum: u32,
@@ -192,6 +241,7 @@ mod tests {
     fn info(map: &[u8]) -> BootInfo<'_, ()> {
         BootInfo {
             version: VERSION,
+            firmware: Firmware::capture(0, 0, |_| 0),
             uefi_revision: 0x20000,
             exit_attempt: 1,
             checksum: map_checksum(map),

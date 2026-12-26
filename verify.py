@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00031_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00031_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00032_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00032_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -93,3 +93,7 @@ for top in (38,72,106,140):
 handoff = re.search(r"UEFI revision=(0x[0-9a-f]+) exit_attempt=([123]) map_checksum=0x[0-9a-f]{8} verified", log)
 assert handoff and int(handoff[1], 16) >= 0x20000
 assert log.index("BootInfo v2") < handoff.start() < log.index("VEYRA_BOOTINFO_V2_OK")
+
+firmware = re.search(r"\[firmware\] vendor=\[(.+?)\] revision=0x[0-9a-f]{8} tables=(\d+) truncated=false", log)
+assert firmware and firmware[1] != "UNKNOWN" and int(firmware[2]) > 0
+assert handoff.start() < firmware.start() < log.index("VEYRA_BOOTINFO_V2_OK")

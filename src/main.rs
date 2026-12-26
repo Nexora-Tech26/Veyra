@@ -94,6 +94,17 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     log(Trace, "uefi", format_args!("Entered EFI stub"));
     // UEFI x64 SystemTable.BootServices and BootServices table offsets.
     let revision = check_header(table, false);
+    let count = *table.add(104 / 8);
+    if !boot::config_ok(*table.add(112 / 8), count) {
+        serial(b"VEYRA_BOOT_ERROR CONFIG_TABLES\r\n");
+        stop()
+    }
+    let vendor = *table.add(24 / 8) as *const u16;
+    let fw_revision = *table.add(32 / 8).cast::<u32>();
+    // UEFI supplies a NUL-terminated CHAR16 string. Keep no firmware pointer.
+    let firmware = boot::Firmware::capture(fw_revision, count, |i| {
+        if vendor.is_null() || !vendor.is_aligned() { 0 } else { *vendor.add(i) }
+    });
     let services = *table.add(96 / 8) as *const usize;
     check_header(services, true);
     if image == 0 || [56, 232, 320].iter().any(|offset| *services.add(*offset / 8) == 0) {
@@ -135,6 +146,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(), size);
             kernel(boot::BootInfo {
                 version: boot::VERSION,
+                firmware,
                 uefi_revision: revision,
                 exit_attempt: attempt,
                 checksum: boot::map_checksum(bytes),
@@ -253,6 +265,9 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     };
     log(Info, "boot", format_args!("UEFI revision={:#x} exit_attempt={} map_checksum={:#010x} verified",
         info.uefi_revision, info.exit_attempt, info.checksum));
+    let fw = &info.firmware;
+    log(Info, "firmware", format_args!("vendor=[{}] revision={:#010x} tables={} truncated={}",
+        fw.label(), fw.revision, fw.tables, fw.truncated));
     progress.advance(Stage::Map).unwrap();
     let mut mapped = 0u8;
     // The inherited UEFI identity map must still be active. Restrict reads
@@ -428,7 +443,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             memory.entries,
             memory.largest_pages / 256,
             [used, frames.remaining, frames.allocations, frames.releases],
-            mapped, heap.remaining(),
+            mapped, heap.remaining(), fw.label(),
         );
         log(Info, "display", format_args!("Framebuffer ready"));
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");
@@ -443,7 +458,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00031_READY\r\n");
+    serial(b"\r\nVEYRA_PART00032_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
