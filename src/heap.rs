@@ -53,3 +53,37 @@ fn errors_preserve_capacity() {
     assert_eq!(heap.remaining(), 0);
     assert!(heap.allocate(1, 1).is_none());
 }
+
+#[test]
+fn stress_to_exhaustion_with_guards() {
+    for seed in 0..32usize {
+        let mut storage = vec![0xcc; 65536 + 32];
+        {
+            let mut heap = Heap::new(&mut storage[16..65552]);
+            let mut live = Vec::new();
+            for i in 0..65537usize {
+                let size = 1 + (i * 73 + seed) % 257;
+                let align = 1 << ((i + seed) % 9);
+                let before = heap.remaining();
+                let Some(data) = heap.allocate(size, align) else {
+                    assert_eq!(heap.remaining(), before);
+                    break;
+                };
+                assert_eq!(data.as_ptr() as usize % align, 0);
+                assert_eq!(data.len(), size);
+                let pattern = (i ^ seed) as u8;
+                data.fill(pattern);
+                live.push((data, pattern));
+            }
+            assert!(live.len() > 128);
+            let tail = heap.remaining();
+            if tail != 0 { heap.allocate(tail, 1).unwrap().fill(42); }
+            assert!(heap.allocate(1, 1).is_none());
+            for (data, pattern) in live {
+                assert!(data.iter().all(|&byte| byte == pattern));
+            }
+        }
+        assert_eq!(&storage[..16], &[0xcc; 16]);
+        assert_eq!(&storage[65552..], &[0xcc; 16]);
+    }
+}

@@ -275,6 +275,33 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     assert!(heap.allocate(65536, 1).is_none());
     log(Info, "heap", format_args!("capacity=65536 payload={} remaining={} aligned=4096 rw=ok oom=rejected",
         tag.len() + block.len(), heap.remaining()));
+    // Exercise both allocators without dereferencing physical addresses.
+    let before = frames.remaining;
+    let mut samples: [&mut [u8]; 64] = core::array::from_fn(|i| {
+        let bytes = heap.allocate(129 + i, 64).unwrap();
+        assert_eq!(bytes.as_ptr() as usize % 64, 0);
+        bytes.fill(i as u8 ^ 0xa5);
+        bytes
+    });
+    for round in 0..256 {
+        let i = round % samples.len();
+        let data = &mut samples[i];
+        let stamp = (round as u8).wrapping_add(1);
+        core::ptr::write_volatile(data.as_mut_ptr(), stamp);
+        frames.free_page(b).unwrap();
+        assert_eq!(frames.remaining, before + 1);
+        assert_eq!(frames.alloc_page(), Some(b));
+        assert_eq!(frames.remaining, before);
+        assert_eq!(core::ptr::read_volatile(data.as_ptr()), stamp);
+        data[0] = i as u8 ^ 0xa5;
+    }
+    for (i, data) in samples.iter().enumerate() {
+        assert!(data.iter().all(|&x| x == (i as u8 ^ 0xa5)));
+    }
+    assert_eq!(tag, b"Velix");
+    assert_eq!((block[0], block[4095]), (0x5a, 0xa5));
+    log(Info, "stress", format_args!("blocks={} cycles=256 integrity=ok remaining={}",
+        samples.len(), heap.remaining()));
     let used = pages - frames.remaining;
     assert_eq!(frames.allocations - frames.releases, used);
     log(Info, "pmm", format_args!("used={} free={} alloc={} release={}",
