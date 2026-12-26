@@ -284,12 +284,35 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
             root.revision, root.rsdt, root.xsdt));
             let mut found = false;
+            let mut power_found = false;
             for (name, addr, width) in [("XSDT", root.xsdt, 8), ("RSDT", root.rsdt as u64, 4)] {
                 if addr == 0 { continue; }
                 match acpi::scan(addr, width, info.map, info.stride) {
                     Ok(tables) => { log(Info, "acpi", format_args!(
                         "{} entries={} rejected={} MADT={:#x} FADT={:#x} HPET={:#x}",
                         name, tables.count, tables.rejected, tables.madt, tables.fadt, tables.hpet));
+                        if !power_found && tables.fadt != 0 {
+                            match acpi::fadt(tables.fadt, info.map, info.stride) {
+                                Ok(p) => {
+                                    power_found = true;
+                                    let reduced = p.flags & (1 << 20) != 0;
+                                    log(Info,"fadt",format_args!("flags={:#x} sci={} reduced={} reset={}",
+                                        p.flags, p.sci, reduced, p.reset.is_some()));
+                                    let labels = if reduced { ["sleep_ctrl","sleep_status"] } else { ["pm1a","pm1b"] };
+                                    for (label, reg) in labels.into_iter().zip(p.controls) {
+                                        if reg.address != 0 {
+                                            log(Info,"fadt",format_args!("{} space={} address={:#x} bits={}",
+                                                label, reg.space, reg.address, reg.bits));
+                                        }
+                                    }
+                                    if let Some((r, value)) = p.reset {
+                                        log(Info,"fadt",format_args!("reset space={} address={:#x} value={:#x}",
+                                            r.space, r.address, value));
+                                    }
+                                }
+                                Err(e) => log(Warn,"fadt",format_args!("Skipped: {}", e)),
+                            }
+                        }
                         if !found && tables.madt != 0 {
                             use acpi::Controller;
                             let result = acpi::madt(tables.madt, info.map, info.stride, |item| match item {
@@ -502,7 +525,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00036_READY\r\n");
+    serial(b"\r\nVEYRA_PART00037_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

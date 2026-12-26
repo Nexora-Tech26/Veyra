@@ -230,3 +230,88 @@ fn malformed_madt() {
     }
     for n in [43,45] { assert!(records(n, |_| panic!(), |_| panic!()).is_err()); }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Register {
+    pub space: u8,
+    pub bits: u8,
+    pub offset: u8,
+    pub address: u64,
+}
+
+#[derive(Debug)]
+pub struct Power {
+    pub flags: u32,
+    pub sci: u16,
+    pub controls: [Register; 2],
+    pub reset: Option<(Register, u8)>,
+}
+
+fn power(len: usize, get: impl Fn(usize) -> u8) -> Result<Power, &'static str> {
+    if len < 116 { return Err("short FADT"); }
+    let word = |p: usize| u32::from_le_bytes(core::array::from_fn(|i| get(p+i)));
+    let gas = |p: usize| {
+        if len < p+12 { return Register::default(); }
+        Register {
+            space: get(p), bits: get(p+1), offset: get(p+2),
+            address: u64::from_le_bytes(core::array::from_fn(|i| get(p+4+i))),
+        }
+    };
+    let flags = word(112);
+    let controls = if flags & (1 << 20) != 0 {
+        [gas(244), gas(256)] // hardware-reduced sleep control and status
+    } else {
+        core::array::from_fn(|i| {
+            let extended = gas(172 + 12*i);
+            if extended.address != 0 { return extended; }
+            Register { space: 1, bits: get(89).saturating_mul(8), offset: 0,
+                       address: word(64 + 4*i) as u64 }
+        })
+    };
+    let reset = if flags & (1 << 10) != 0 {
+        if len < 129 { return Err("short reset data"); }
+        let reg = gas(116);
+        if reg.address == 0 || reg.bits != 8 || reg.offset != 0 {
+            return Err("invalid reset descriptor");
+        }
+        Some((reg, get(128)))
+    } else { None };
+    Ok(Power { flags, sci: u16::from_le_bytes([get(46),get(47)]), controls, reset })
+}
+
+// Inspect descriptors only. No port or MMIO access.
+pub unsafe fn fadt(addr: u64, map: &[u8], stride: usize) -> Result<Power, &'static str> {
+    let get = |i: usize| core::ptr::read_volatile((addr + i as u64) as *const u8);
+    let (tag, len) = header(extent(addr, map, stride)?, get)?;
+    if tag != *b"FACP" { return Err("signature"); }
+    power(len, get)
+}
+
+#[test]
+fn legacy_extended_and_reduced_power() {
+    let mut b = [0u8; 268];
+    b[64] = 4;
+    b[89] = 2;
+    assert!(power(115, |_| panic!()).is_err());
+    let p = power(116, |i| b[..116][i]).unwrap();
+    assert_eq!((p.controls[0].address, p.controls[0].bits), (4,16));
+    assert!(p.reset.is_none());
+    b[176] = 8;
+    b[113] = 4;
+    assert!(power(128, |i| b[..128][i]).is_err());
+    assert!(power(129, |i| b[i]).is_err());
+    b[116] = 1;
+    b[117] = 8;
+    b[120] = 0xf9;
+    b[121] = 0x0c;
+    b[128] = 6;
+    let p = power(184, |i| b[..184][i]).unwrap();
+    assert_eq!(p.controls[0].address, 8);
+    let (r, v) = p.reset.unwrap();
+    assert_eq!((r.address, v), (0xcf9,6));
+    b[114] = 16;
+    b[248] = 12;
+    b[260] = 13;
+    let p = power(b.len(), |i| b[i]).unwrap();
+    assert_eq!(p.controls.map(|r| r.address), [12,13]);
+}

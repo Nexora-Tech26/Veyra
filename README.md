@@ -1,5 +1,5 @@
-# Veyra — Part 00036 / MADT topology
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00036-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00037 / FADT power diagnostics
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00037-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -68,3 +68,5 @@ Part 00034 verifies RSDP signature, length and applicable checksums within one r
 Part 00035 scans both root directories when present. COM1 lists APIC (MADT), FACP (FADT) and HPET addresses after SDT checksum checks. Each table must fit one allowed descriptor and 64 KiB. Each root supports up to 256 entries. Device configuration remains unchanged.
 
 Part 00036 reports enabled Local APIC and x2APIC IDs plus I/O APIC IDs, addresses and GSI bases. CI checks one and four virtual CPUs. Secondary processors are not started.
+
+Part 00037 reads FADT flags, SCI, PM1 control descriptors or hardware-reduced sleep descriptors and optional reset metadata. COM1 only. No power registers are accessed or written.

@@ -206,7 +206,7 @@ impl Screen {
         self.rect(0, 0, self.w, self.h, 0x0b1322);
         self.rect(x, y, 288 * s, 32 * s, 0x17263b);
         self.line(x + 8*s, y + 5*s, 2*s, WHITE, format_args!("Veyra"));
-        self.line(x + 8*s, y + 22*s, s, DIM, format_args!("Velix Kernel / 00036"));
+        self.line(x + 8*s, y + 22*s, s, DIM, format_args!("Velix Kernel / 00037"));
         let blue = 0x94bbff;
         self.rect(x+180*s,y+5*s,100*s,22*s,0x263e62);
         self.line(x+197*s,y+13*s,s,WHITE,format_args!("BOOTINFO V2"));
@@ -243,7 +243,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00036"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00037"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);

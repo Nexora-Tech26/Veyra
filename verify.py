@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00036_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00036_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00037_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00037_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -117,3 +117,10 @@ assert len(ids) == len(set(ids)) == expected, ids
 ios = re.findall(r"\[madt\] ioapic id=(\d+) address=(0x[0-9a-f]+) gsi=(\d+)", log)
 assert ios and all(int(io[1],16) for io in ios)
 assert log.count(f"[madt] enabled={expected} ioapics={len(ios)}") == 1
+
+power = re.findall(r"\[fadt\] flags=0x[0-9a-f]+ sci=(\d+) reduced=false reset=(true|false)", log)
+assert len(power) == 1 and int(power[0][0]) > 0
+pm = re.search(r"\[fadt\] pm1a space=1 address=(0x[0-9a-f]+) bits=16", log)
+assert pm and int(pm[1],16) != 0
+if power[0][1] == "true":
+    assert re.search(r"\[fadt\] reset space=1 address=0x[0-9a-f]+ value=0x[0-9a-f]+", log)
