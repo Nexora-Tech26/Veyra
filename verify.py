@@ -28,3 +28,5 @@ assert int(start,16)%4096 == 0
 assert re.search(r"pages: reserved=\d+ loader=\d+ boot_services=\d+ runtime=\d+ acpi=\d+ mmio=\d+ unusable=\d+", log)
 layout = re.search(r"format=(RGBX|BGRX|MASK32|MASK16) pitch_pixels=(\d+)", log)
 assert layout and int(layout[2]) >= im.width
+
+assert re.search(r'\[INFO\] \[cpu\] SSE=(true|false).*AVX2_ACTIVE=(true|false)', log)
