@@ -95,16 +95,22 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     // UEFI x64 SystemTable.BootServices and BootServices table offsets.
     let revision = check_header(table, false);
     let count = *table.add(104 / 8);
-    if !boot::config_ok(*table.add(112 / 8), count) {
+    let base = *table.add(112 / 8);
+    if !boot::config_ok(base, count) {
         serial(b"VEYRA_BOOT_ERROR CONFIG_TABLES\r\n");
         stop()
     }
     let vendor = *table.add(24 / 8) as *const u16;
     let fw_revision = *table.add(32 / 8).cast::<u32>();
     // UEFI supplies a NUL-terminated CHAR16 string. Keep no firmware pointer.
-    let firmware = boot::Firmware::capture(fw_revision, count, |i| {
+    let mut firmware = boot::Firmware::capture(fw_revision, count, |i| {
         if vendor.is_null() || !vendor.is_aligned() { 0 } else { *vendor.add(i) }
     });
+    // Only read the firmware-owned directory, never the advertised targets.
+    for i in 0..count.min(4096) {
+        let entry = (base + i * 24) as *const u8;
+        firmware.system.record(entry.cast::<[u8; 16]>().read(), entry.add(16).cast::<u64>().read());
+    }
     let services = *table.add(96 / 8) as *const usize;
     check_header(services, true);
     if image == 0 || [56, 232, 320].iter().any(|offset| *services.add(*offset / 8) == 0) {
@@ -268,6 +274,10 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     let fw = &info.firmware;
     log(Info, "firmware", format_args!("vendor=[{}] revision={:#010x} tables={} truncated={}",
         fw.label(), fw.revision, fw.tables, fw.truncated));
+    let t = &fw.system;
+    log(Info, "tables", format_args!("scanned={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
+        fw.tables.min(4096), t.acpi.0, t.acpi.1, t.smbios.0, t.smbios.1));
+    if fw.tables > 4096 { log(Warn, "tables", format_args!("Directory scan capped at 4096")); }
     progress.advance(Stage::Map).unwrap();
     let mut mapped = 0u8;
     // The inherited UEFI identity map must still be active. Restrict reads
@@ -458,7 +468,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00032_READY\r\n");
+    serial(b"\r\nVEYRA_PART00033_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

@@ -1,5 +1,5 @@
-# Veyra — Part 00032 / Firmware diagnostics
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00032-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00033 / System table discovery
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00033-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -60,3 +60,5 @@ This is a boot diagnostic milestone. It halts after startup. Paging remains read
 Part 00031 requires UEFI 2.x or newer. The stub validates table signatures, minimum sizes and required service pointers. Internal BootInfo v2 adds firmware revision, successful ExitBootServices attempt and a non-cryptographic memory map checksum. This detects accidental corruption only.
 
 Part 00032 captures firmware vendor and raw vendor revision before ExitBootServices. COM1 includes the configuration table count. The dashboard shows up to 18 characters of the 64-unit printable ASCII snapshot. Other characters become question marks. Configuration array alignment and extent arithmetic are checked without parsing individual entries.
+
+Part 00033 scans up to 4096 EFI configuration entries before firmware exit. BootInfo retains the preferred non-null ACPI and SMBIOS addresses. COM1 reports GUID families, not parsed table revisions. Entry points are not dereferenced yet.

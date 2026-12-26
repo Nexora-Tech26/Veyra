@@ -16,7 +16,52 @@ pub fn header_ok(signature: u64, revision: u32, size: u32, services: bool) -> bo
     };
     signature == expected && revision >> 16 >= 2 && size >= minimum
 }
+// EFI_GUID in AMD64 memory order. The first three fields are little endian.
+const ACPI1: [u8; 16] = [0x30,0x2d,0x9d,0xeb,0x88,0x2d,0xd3,0x11,0x9a,0x16,0,0x90,0x27,0x3f,0xc1,0x4d];
+const ACPI2: [u8; 16] = [0x71,0xe8,0x68,0x88,0xf1,0xe4,0xd3,0x11,0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81];
+const SMBIOS2: [u8; 16] = [0x31,0x2d,0x9d,0xeb,0x88,0x2d,0xd3,0x11,0x9a,0x16,0,0x90,0x27,0x3f,0xc1,0x4d];
+const SMBIOS3: [u8; 16] = [0x44,0x15,0xfd,0xf2,0x94,0x97,0x2c,0x4a,0x99,0x2e,0xe5,0xbb,0xcf,0x20,0xe3,0x94];
+
+#[derive(Default)]
+pub struct SystemTables {
+    pub acpi: (u8, u64),
+    pub smbios: (u8, u64),
+}
+
+impl SystemTables {
+    pub fn record(&mut self, guid: [u8; 16], address: u64) {
+        if address == 0 { return; }
+        let (slot, version) = match guid {
+            ACPI1 => (&mut self.acpi, 1),
+            ACPI2 => (&mut self.acpi, 2),
+            SMBIOS2 => (&mut self.smbios, 2),
+            SMBIOS3 => (&mut self.smbios, 3),
+            _ => return,
+        };
+        if version > slot.0 { *slot = (version, address); }
+    }
+}
+
+#[test]
+fn discovery_prefers_modern_entries_and_ignores_nulls() {
+    let mut t = SystemTables::default();
+    t.record([0; 16], 42);
+    t.record(ACPI2, 0);
+    t.record(SMBIOS3, 0);
+    assert_eq!((t.acpi, t.smbios), ((0, 0), (0, 0)));
+    t.record(ACPI1, 10);
+    t.record(SMBIOS2, 20);
+    assert_eq!((t.acpi, t.smbios), ((1, 10), (2, 20)));
+    t.record(ACPI2, 30);
+    t.record(SMBIOS3, 40);
+    t.record(ACPI1, 50);
+    t.record(SMBIOS2, 60);
+    t.record(ACPI2, 70);
+    assert_eq!((t.acpi, t.smbios), ((2, 30), (3, 40)));
+}
+
 pub struct Firmware {
+    pub system: SystemTables,
     vendor: [u8; 64],
     len: usize,
     pub truncated: bool,
@@ -27,7 +72,7 @@ pub struct Firmware {
 impl Firmware {
     // Capture a bounded printable label while the firmware string is live.
     pub fn capture(revision: u32, tables: usize, mut unit: impl FnMut(usize) -> u16) -> Self {
-        let mut f = Self { vendor: [0; 64], len: 0, truncated: false, revision, tables };
+        let mut f = Self { system: SystemTables::default(), vendor: [0; 64], len: 0, truncated: false, revision, tables };
         for i in 0..64 {
             let c = unit(i);
             if c == 0 { return f; }
