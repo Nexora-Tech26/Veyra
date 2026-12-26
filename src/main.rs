@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 mod boot;
+mod fault;
 mod logger;
 use logger::{log, Level::*};
 mod screen;
@@ -43,14 +44,18 @@ fn stop() -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    unsafe {
-        if let Some(s) = DISPLAY {
-            s.error("KERNEL PANIC")
-        }
+    if let Some(loc) = info.location() {
+        fault::report(
+            "KERNEL PANIC",
+            format_args!("{}", info.message()),
+            format_args!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
+        )
     }
-    log(Error, "panic", format_args!("{}", info));
-    serial(b"VEYRA_PANIC\r\n");
-    stop()
+    fault::report(
+        "KERNEL PANIC",
+        format_args!("{}", info.message()),
+        format_args!("LOCATION UNKNOWN"),
+    )
 }
 
 type Map =
@@ -109,7 +114,18 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
 }
 
 unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
+    fault::install();
     log(Info, "kernel", format_args!("Entered AMD64 kernel"));
+    log(Info, "idt", format_args!("Installed vectors 3 and 6"));
+    if cfg!(feature = "test-panic") {
+        panic!("CONTROLLED PANIC TEST")
+    }
+    if cfg!(feature = "test-bp") {
+        asm!("int3", options(noreturn));
+    }
+    if cfg!(feature = "test-ud") {
+        asm!("ud2", options(noreturn));
+    }
     log(
         Debug,
         "boot",

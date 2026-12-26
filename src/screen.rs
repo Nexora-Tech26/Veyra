@@ -103,7 +103,7 @@ impl Screen {
             y + 26 * s,
             s,
             DIM,
-            format_args!("KERNEL / 00004"),
+            format_args!("KERNEL / 00005"),
         );
         for (row, msg) in [
             "AMD64  /  UEFI 64",
@@ -137,6 +137,25 @@ impl Screen {
         );
         self.rect(x, y + 140 * s, 272 * s, s, 0x334560);
     }
+    pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
+        let s = (self.w / 320).min(self.h / 200).min(4);
+        let x = (self.w - 272 * s) / 2;
+        let y = (self.h - 150 * s) / 2;
+        self.rect(0, 0, self.w, self.h, 0x170f1c);
+        self.rect(x, y, 24 * s, 3 * s, 0xff727c);
+        self.line(x, y + 12 * s, s, DIM, format_args!("VEYRA / 00005"));
+        self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
+        self.line(x, y + 65 * s, s, 0xff727c, reason);
+        self.line(x, y + 84 * s, s, WHITE, location);
+        self.rect(x, y + 110 * s, 272 * s, s, 0x513143);
+        self.line(
+            x,
+            y + 128 * s,
+            s,
+            DIM,
+            format_args!("SYSTEM HALTED / SEE COM1 FOR DETAILS"),
+        );
+    }
     pub fn error(self, msg: &str) {
         self.rect(0, 0, self.w, 48, 0x702036);
         self.line(12, 14, 2, WHITE, format_args!("{}", msg));
@@ -150,6 +169,10 @@ impl Write for Text {
                 b'A'..=b'Z' => (b.to_ascii_uppercase() - 65) as usize,
                 b'0'..=b'9' => 26 + (b - 48) as usize,
                 b'/' => 36,
+                b'.' => 38,
+                b':' => 39,
+                b'-' => 40,
+                b'_' => 41,
                 _ => 37,
             };
             for (j, row) in FONT[idx].iter().enumerate() {
@@ -170,7 +193,7 @@ impl Write for Text {
         Ok(())
     }
 }
-const FONT: [[u8; 7]; 38] = [
+const FONT: [[u8; 7]; 42] = [
     [14, 17, 17, 31, 17, 17, 17],
     [30, 17, 17, 30, 17, 17, 30],
     [15, 16, 16, 16, 16, 16, 15],
@@ -209,4 +232,8 @@ const FONT: [[u8; 7]; 38] = [
     [14, 17, 17, 15, 1, 1, 14],
     [1, 1, 2, 4, 8, 16, 16],
     [0; 7],
+    [0, 0, 0, 0, 0, 6, 6],
+    [0, 4, 4, 0, 4, 4, 0],
+    [0, 0, 0, 31, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 31],
 ];

@@ -1,8 +1,8 @@
 {
   "project": "Veyra",
-  "current": 4,
-  "verified": 4,
-  "next": 5,
+  "current": 5,
+  "verified": 5,
+  "next": 6,
   "build": "local pass",
   "stage": "boot",
   "architectures": [
@@ -16,10 +16,11 @@
     "COM1",
     "GOP boot screen",
     "BootInfo v1",
-    "COM1 severity and source logging"
+    "COM1 severity and source logging",
+    "Rust panic screen"
   ],
   "experimental": [
-    "panic banner"
+    "early fatal handler for exceptions 3 and 6"
   ],
   "limitations": [
     "fixed memory map buffer",
@@ -28,7 +29,6 @@
   "blockers": [],
   "tests": [
     "8 host tests passed",
-    "QEMU AMD64 serial and screen passed",
-    "QEMU without VGA warned and completed"
+    "QEMU AMD64 normal, panic, UD2 and INT3 passed"
   ]
 }
