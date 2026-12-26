@@ -12,6 +12,7 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools xorriso python3-pil
+      - run: rustc --edition 2021 --test src/heap.rs -o /tmp/heap-tests && /tmp/heap-tests
       - run: rustc --edition 2021 --test src/paging.rs -o /tmp/paging && /tmp/paging
       - run: rustc --edition 2021 --test src/boot.rs -o /tmp/boot-tests && /tmp/boot-tests
       - run: rustc --edition 2021 --test src/logger.rs -o /tmp/log-tests && /tmp/log-tests
@@ -30,10 +31,10 @@ jobs:
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00025-AMD64
+          name: Veyra-Part00026-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00025-AMD64.iso
+            out/Veyra-Part00026-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log

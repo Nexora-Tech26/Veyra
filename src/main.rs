@@ -1,6 +1,11 @@
 #![no_std]
 #![no_main]
 mod boot;
+mod heap;
+
+#[repr(align(4096))]
+struct HeapStorage([u8; 65536]);
+static mut EARLY_HEAP: HeapStorage = HeapStorage([0; 65536]);
 mod paging;
 mod fault;
 mod logger;
@@ -255,6 +260,21 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     let reused = frames.alloc_page().unwrap();
     assert_eq!(reused, a);
     log(Info, "pmm", format_args!("reused={:#x} double_free=rejected remaining={}", reused, frames.remaining));
+    // Single boot CPU, interrupts masked. This image-owned storage is
+    // borrowed once and remains separate from the physical frame pool.
+    let mut heap = heap::Heap::new(&mut *core::ptr::addr_of_mut!(EARLY_HEAP.0));
+    let tag = heap.allocate(5, 1).unwrap();
+    tag.copy_from_slice(b"Velix");
+    let block = heap.allocate(4096, 4096).unwrap();
+    assert_eq!(block.as_ptr() as usize % 4096, 0);
+    core::ptr::write_volatile(block.as_mut_ptr(), 0x5a);
+    core::ptr::write_volatile(block.as_mut_ptr().add(4095), 0xa5);
+    assert_eq!(core::ptr::read_volatile(block.as_ptr()), 0x5a);
+    assert_eq!(core::ptr::read_volatile(block.as_ptr().add(4095)), 0xa5);
+    assert_eq!(tag, b"Velix");
+    assert!(heap.allocate(65536, 1).is_none());
+    log(Info, "heap", format_args!("capacity=65536 payload={} remaining={} aligned=4096 rw=ok oom=rejected",
+        tag.len() + block.len(), heap.remaining()));
     let used = pages - frames.remaining;
     assert_eq!(frames.allocations - frames.releases, used);
     log(Info, "pmm", format_args!("used={} free={} alloc={} release={}",
