@@ -15,10 +15,50 @@ pub enum Error {
     Layout,
     Range,
     Overlap,
+    TooFragmented,
+}
+
+// End addresses are exclusive. Never silently truncate a fragmented map.
+#[derive(Clone, Copy, Default)]
+pub struct Region {
+    pub start: u64,
+    pub end: u64,
+}
+
+pub struct Plan {
+    regions: [Region; 256],
+    count: usize,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self { regions: [Region::default(); 256], count: 0 }
+    }
+}
+
+impl Plan {
+    pub fn regions(&self) -> &[Region] {
+        &self.regions[..self.count]
+    }
+
+    fn append(&mut self, start: u64, end: u64) -> Result<(), Error> {
+        let start = start.max(1 << 20);
+        if start >= end {
+            return Ok(());
+        }
+        if self.count > 0 && self.regions[self.count - 1].end == start {
+            self.regions[self.count - 1].end = end;
+        } else {
+            *self.regions.get_mut(self.count).ok_or(Error::TooFragmented)? = Region { start, end };
+            self.count += 1;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub struct MemorySummary {
+    pub plan: Plan,
     pub largest_pages: u64,
     pub largest_start: u64,
     pub runs: usize,
@@ -90,6 +130,7 @@ impl<F> BootInfo<'_, F> {
             // EFI_MEMORY_RUNTIME overrides availability even for conventional pages.
             let free = kind == 7 && attr & (1 << 63) == 0;
             if free {
+                summary.plan.append(r.start, r.end)?;
                 if r.start != end || run == 0 {
                     summary.runs += 1;
                     run = 0;
@@ -231,5 +272,28 @@ mod tests {
             ),
             (2, 2, 2, 2, 2, 1, 5, 0)
         );
+    }
+
+    #[test]
+    fn plan_clips_sorts_merges_and_skips_protected_pages() {
+        let base = 1 << 20;
+        let mut runtime = entry(7, base + 12288, 1);
+        runtime[39] = 128;
+        let data = [entry(7, base + 16384, 1), runtime, entry(7, base + 4096, 1),
+                    entry(0, base + 8192, 1), entry(7, 0, 257)].concat();
+        let m = info(&data).validate().unwrap();
+        let r = m.plan.regions();
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].start, r[0].end), (base, base + 8192));
+        assert_eq!((r[1].start, r[1].end), (base + 16384, base + 20480));
+    }
+
+    #[test]
+    fn plan_never_truncates() {
+        let mut data = Vec::new();
+        for i in 0..257 {
+            data.extend(entry(7, (1 << 20) + i * 8192, 1));
+        }
+        assert_eq!(info(&data).validate().err(), Some(Error::TooFragmented));
     }
 }

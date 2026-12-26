@@ -217,6 +217,10 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             stop()
         }
     };
+    let regions = memory.plan.regions();
+    let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
+    log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
+        regions.len(), pages, regions.first().map_or(0, |r| r.start)));
     log(
         Info,
         "memory",

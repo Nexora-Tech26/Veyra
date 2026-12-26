@@ -47,3 +47,10 @@ assert "RTC valid" in log
 assert "TSC=" in log
 
 assert "source=CPUID15" in log or "source=raw-tsc frequency unavailable" in log
+
+plan = re.search(r"\[pmm\] regions=(\d+) pages=(\d+) first=(0x[0-9a-f]+)", log)
+assert plan, "missing physical memory plan"
+count, pages, first = (int(value, 0) for value in plan.groups())
+free = int(re.search(r"free_pages=(\d+)", log)[1])
+assert 0 < count <= 256 and 0 < pages <= free and free - pages <= 256
+assert first >= 2**20 and first % 4096 == 0

@@ -1,5 +1,5 @@
-# Veyra — Part 00020
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00020-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00021
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00021-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -21,14 +21,16 @@ Part 00013: GDT, IDT and segment register diagnostics.
 
 Part 00014: all 256 IDT entries populated with fatal handlers; no interrupt return yet.
 
-Part 00020: CR2 and page-fault flags, selector exception error decoding.
+Part 00015: CR2 and page-fault flags, selector exception error decoding.
 
-Part 00020: stack register diagnostics, reserved emergency stack and TSS layout; IST not activated.
+Part 00016: stack register diagnostics, reserved emergency stack and TSS layout; IST not activated.
 
-Part 00020: kernel GDT, loaded TSS and IST1 for double fault.
+Part 00017: kernel GDT, loaded TSS and IST1 for double fault.
 
-Part 00020: CPUID APIC detection, APIC base MSR diagnostics and legacy PIC masking. IRQ delivery remains disabled.
+Part 00018: CPUID APIC detection, APIC base MSR diagnostics and legacy PIC masking. IRQ delivery remains disabled.
 
-Part 00020: stable CMOS RTC samples, BCD and 12-hour conversion, raw TSC diagnostics. Century and timezone not inferred.
+Part 00019: stable CMOS RTC samples, BCD and 12-hour conversion, raw TSC diagnostics. Century and timezone not inferred.
 
 Part 00020: monotonic TSC API, CPUID 0x15 frequency discovery and nondecreasing nanosecond conversion; unavailable frequency disables nanosecond API.
+
+Part 00021 builds a sorted plan of up to 256 merged conventional RAM ranges above the first MiB. Runtime pages are excluded. COM1 reports candidate pages only. No allocations yet.
