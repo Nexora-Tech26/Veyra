@@ -142,6 +142,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info,"stack",format_args!("RSP={:#x} RBP={:#x} TR={:#x}",rsp,rbp,tr));
     fault::stack_info();
     clock_info();
+    monotonic_init();
     let features = core::arch::x86_64::__cpuid(1);
     let apic = features.edx & (1<<9) != 0;
     let x2apic = features.ecx & (1<<21) != 0;
@@ -341,5 +342,40 @@ unsafe fn clock_info(){
         let ext=core::arch::x86_64::__cpuid(0x80000000).eax;
         let invariant=ext>=0x80000007 && core::arch::x86_64::__cpuid(0x80000007).edx & (1<<8)!=0;
         log(Info,"clock",format_args!("TSC={} invariant={}",((hi as u64)<<32)|lo as u64,invariant));
+    }
+}
+
+use core::sync::atomic::{AtomicU64, Ordering};
+static TSC_START: AtomicU64 = AtomicU64::new(0);
+static TSC_HZ: AtomicU64 = AtomicU64::new(0);
+static LAST_NS: AtomicU64 = AtomicU64::new(0);
+fn ticks()->u64 {
+    let (lo,hi):(u32,u32);
+    unsafe { asm!("lfence","rdtsc","lfence",out("eax") lo,out("edx") hi,options(nostack,preserves_flags)); }
+    ((hi as u64)<<32)|lo as u64
+}
+fn monotonic_ns()->Option<u64> {
+    let hz=TSC_HZ.load(Ordering::Acquire);
+    if hz==0 {return None}
+    let delta=ticks().saturating_sub(TSC_START.load(Ordering::Relaxed));
+    let ns=((delta as u128)*1_000_000_000/hz as u128).min(u64::MAX as u128) as u64;
+    Some(LAST_NS.fetch_max(ns,Ordering::Relaxed).max(ns))
+}
+unsafe fn monotonic_init(){
+    use core::arch::x86_64::{__cpuid,__cpuid_count};
+    if __cpuid(1).edx & (1<<4)==0 {return}
+    let max=__cpuid(0).eax;
+    let mut hz=0u64;
+    if max>=0x15 {
+        let r=__cpuid_count(0x15,0);
+        if r.eax!=0 && r.ebx!=0 && r.ecx!=0 {hz=(r.ecx as u64)*(r.ebx as u64)/(r.eax as u64);}
+    }
+    TSC_START.store(ticks(),Ordering::Relaxed);
+    TSC_HZ.store(hz,Ordering::Release);
+    if let Some(a)=monotonic_ns(){
+        let b=monotonic_ns().unwrap_or(a);
+        log(Info,"monotonic",format_args!("source=CPUID15 hz={} ns={} nondecreasing={}",hz,b,b>=a));
+    }else{
+        log(Warn,"monotonic",format_args!("source=raw-tsc frequency unavailable; nanoseconds disabled"));
     }
 }
