@@ -293,6 +293,13 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             Err(reason) => log(Warn,"board",format_args!("{} unavailable ({})",label,reason)),
         }
     }
+    match acpi::processors(t.smbios, info.map, info.stride, |i,m,v,c| {
+        log(Info,"processor",format_args!("index={} maker=[{}] model=[{}] cores={:?} threads={:?} MHz={:?} max_MHz={:?}",
+            i,m,v,c.cores,c.threads,c.current,c.maximum));
+    }) {
+        Ok(n) => log(Info,"smbios",format_args!("populated_sockets={}",n)),
+        Err(e) => log(Warn,"smbios",format_args!("CPU scan stopped: {}",e)),
+    }
     let mut topology = acpi::Topology::default();
     match acpi::arrays(t.smbios, info.map, info.stride, |index,a| {
         topology.add(&a);
@@ -577,7 +584,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00043_READY\r\n");
+    serial(b"\r\nVEYRA_PART00044_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

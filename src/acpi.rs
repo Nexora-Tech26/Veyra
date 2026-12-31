@@ -722,3 +722,86 @@ fn topology_handles_gaps_and_conflicts() {
     over.add(&a);
     assert!(over.invalid);
 }
+
+#[derive(Debug)]
+pub struct Processor {
+    pub cores: Option<u16>,
+    pub threads: Option<u16>,
+    pub current: Option<u16>,
+    pub maximum: Option<u16>,
+}
+
+fn processor(b: &[u8]) -> Result<Processor, &'static str> {
+    if b.len() < 26 { return Err("short processor record"); }
+    let word = |p: usize| b.get(p..p+2).map(|v| u16::from_le_bytes([v[0],v[1]])).filter(|n| *n != 0);
+    let count = |p: usize, ext| match b.get(p).copied() {
+        Some(255) => word(ext),
+        Some(n) if n != 0 => Some(u16::from(n)),
+        _ => None,
+    };
+    Ok(Processor { cores: count(35,42), threads: count(37,46),
+        current: word(22), maximum: word(20) })
+}
+
+fn cpu_records(limit: usize, get: impl Fn(usize)->u8,
+    mut emit: impl FnMut(usize,&str,&str,Processor)) -> Result<usize,&'static str> {
+    let (mut p,mut count) = (0,0);
+    while p+4 <= limit {
+        let kind = get(p);
+        let len = get(p+1) as usize;
+        if len < 4 || p+len+2 > limit { return Err("CPU record bounds"); }
+        if kind == 127 { break; }
+        let mut end = p+len;
+        while end+1 < limit && (get(end)!=0 || get(end+1)!=0) { end+=1; }
+        if end+1 >= limit { return Err("CPU strings"); }
+        if kind == 4 {
+            if len < 26 { return Err("short CPU record"); }
+            if get(p+24) & 0x40 != 0 {
+                let mut b = [0;48];
+                let n = len.min(b.len());
+                for i in 0..n { b[i] = get(p+i); }
+                let cpu = processor(&b[..n])?;
+                let label = |field, out: &mut [u8;64]| {
+                    sm_field(4,field,end+2-p,|i| get(p+i),out).unwrap_or(0)
+                };
+                let (mut maker,mut model) = ([0;64],[0;64]);
+                let m = label(7,&mut maker);
+                let v = label(16,&mut model);
+                emit(count, core::str::from_utf8(&maker[..m]).unwrap(),
+                    core::str::from_utf8(&model[..v]).unwrap(),cpu);
+                count+=1;
+            }
+        }
+        p=end+2;
+    }
+    Ok(count)
+}
+
+pub unsafe fn processors(entry: (u8,u64), map: &[u8], stride: usize,
+    emit: impl FnMut(usize,&str,&str,Processor)) -> Result<usize,&'static str> {
+    let (_,_,addr,limit) = sm_range(entry,map,stride)?;
+    cpu_records(limit, |i| core::ptr::read_volatile((addr+i as u64) as *const u8),emit)
+}
+
+#[test]
+fn processor_fields() {
+    let mut b = [0u8;48];
+    assert!(processor(&b[..25]).is_err());
+    assert_eq!(processor(&b[..26]).unwrap().cores,None);
+    b[0]=4; b[1]=48; b[7]=1; b[16]=2;
+    b[20..22].copy_from_slice(&4500u16.to_le_bytes());
+    b[22..24].copy_from_slice(&3000u16.to_le_bytes());
+    b[35]=255; b[37]=255; b[43]=1; b[47]=2;
+    let mut data = b.to_vec();
+    data.extend([0,0]);
+    b[24]=64;
+    data.extend(b);
+    data.extend_from_slice(b"Maker\0Model\0\0");
+    let result = cpu_records(data.len(), |i| data[i], |_,m,v,c| {
+        assert_eq!((m,v),("Maker","Model"));
+        assert_eq!((c.cores,c.threads),(Some(256),Some(512)));
+        assert_eq!((c.current,c.maximum),(Some(3000),Some(4500)));
+    });
+    assert_eq!(result,Ok(1));
+    assert!(cpu_records(data.len()-1, |i| data[i], |_,_,_,_|{}).is_err());
+}

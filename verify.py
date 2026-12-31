@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00043_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00043_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00044_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00044_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -151,3 +151,9 @@ groups = re.findall(r"\[topology\] array=(0x[0-9a-f]+) slots=(\d+) occupied=(\d+
 assert groups and all(int(s)==int(u)+int(e) for _,s,u,e,_ in groups)
 assert sum(int(g[4]) for g in groups)==int(os.getenv("RAM_MIB","256"))*1024
 assert f"[topology] system_KiB={sum(int(m[1]) for m in modules)}" in log
+
+cpus = re.findall(r"\[processor\] index=\d+ maker=\[(.*?)\] model=\[(.*?)\] cores=Some\((\d+)\) threads=Some\((\d+)\)",log)
+assert cpus and sum(int(c[3]) for c in cpus)==int(os.getenv("VCPUS","1")), cpus
+assert all(0<int(c[2])<=int(c[3]) for c in cpus)
+if os.getenv("RAM_MIB")=="384":
+    assert cpus[0][:2]==("VelixLab","TestCPU")

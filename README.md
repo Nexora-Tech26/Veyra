@@ -1,5 +1,5 @@
-# Veyra — Part 00043 / RAM topology
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00043-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00044 / Processor inventory
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00044-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -82,3 +82,5 @@ Part 00041 reports SMBIOS Type 17 capacity, memory technology and advertised spe
 Part 00042 reads SMBIOS Type 16 legacy and extended capacities, device counts and firmware-reported error correction per array. Slot counts include occupied devices. Next is linking Type 17 modules to Type 16 handles.
 
 Part 00043 joins Type 17 devices to up to 32 Type 16 arrays by handle. Only explicit zeros count as empty. Inconsistent or incomplete system records suppress the total. Next is SMBIOS Type 4 processor identification.
+
+Part 00044 reads SMBIOS Type 4 populated sockets, vendor, version, core and thread counts and firmware-reported MHz. The 384 MiB fixture supplies VelixLab TestCPU. Next is Type 0 BIOS identification.
