@@ -255,7 +255,7 @@ impl Screen {
         self.rect(0,0,self.w,self.h,0x0b1322);
         self.rect(x,y,288*s,32*s,0x17263b);
         self.line(x+8*s,y+5*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+8*s,y+22*s,s,DIM,format_args!("Velix / 00046 / AMD64"));
+        self.line(x+8*s,y+22*s,s,DIM,format_args!("Velix / 00047 / AMD64"));
         self.rect(x+180*s,y+5*s,100*s,22*s,0x263e62);
         self.line(x+185*s,y+13*s,s,WHITE,format_args!("HARDWARE REPORT"));
         let cell = |col:usize,row:usize,title:&str,value:fmt::Arguments| {
@@ -286,7 +286,35 @@ impl Screen {
         cell(0,3,"BIOS VERSION",format_args!("{}",hw.bios.value()));
         cell(1,3,"BIOS RELEASE",format_args!("{}",hw.date.value()));
         self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot test complete"));
-        self.line(x+154*s,y+176*s,s,DIM,format_args!("{}x{} / {}",self.w,self.h,self.pixels.label));
+        self.line(x+154*s,y+176*s,s,DIM,format_args!("Measuring init..."));
+    }
+
+    // Draw once after measuring the first complete diagnostic frame.
+    pub fn draw_boot_time(self, ticks: Option<u64>, ns: Option<u64>) {
+        let s = (self.w / 320).min(self.h / 200).min(4);
+        let x = (self.w - 288 * s) / 2;
+        let y = (self.h - 184 * s) / 2;
+        self.rect(x+146*s,y+174*s,142*s,10*s,0x0b1322);
+        let mut label = Label::default();
+        struct Buf<'a> { bytes: &'a mut [u8; 64], n: usize }
+        impl fmt::Write for Buf<'_> {
+            fn write_str(&mut self, value: &str) -> fmt::Result {
+                let end = self.n + value.len();
+                if end > self.bytes.len() { return Err(fmt::Error); }
+                self.bytes[self.n..end].copy_from_slice(value.as_bytes());
+                self.n = end;
+                Ok(())
+            }
+        }
+        let mut bytes = [0;64];
+        let mut buf = Buf { bytes: &mut bytes, n: 0 };
+        match (ticks,ns) {
+            (Some(_),Some(n)) => { let _ = write!(buf,"Init {}.{:03} ms", n/1_000_000,n/1000%1000); }
+            (Some(t),None) => { let _ = write!(buf,"Init {}.{:03}M ticks",t/1_000_000,t/1000%1000); }
+            _ => { let _ = write!(buf,"Timing unavailable"); }
+        }
+        label.set(core::str::from_utf8(&buf.bytes[..buf.n]).unwrap());
+        self.line(x+154*s,y+176*s,s,DIM,format_args!("{}",label.value()));
     }
     pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
         let s = (self.w / 320).min(self.h / 200).min(4);
@@ -294,7 +322,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00046"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00047"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);

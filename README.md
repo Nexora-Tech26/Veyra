@@ -1,5 +1,5 @@
-# Veyra — Part 00046 / Hardware report
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00046-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00047 / Kernel startup timing
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00047-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The boot dashboard displays CPU, RAM, board and BIOS information from SMBIOS. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -88,3 +88,5 @@ Part 00044 reads SMBIOS Type 4 populated sockets, vendor, version, core and thre
 Part 00045 reads SMBIOS Type 0 vendor, version, release date and firmware declarations for PCI, ACPI and UEFI. COM1 prints None for unavailable flags. These declarations are independent of active boot mode. Part 00046 will present hardware information on screen.
 
 Part 00046 shows the first populated processor, system RAM total, first device speed, board and BIOS. Missing fields read "Not reported". Long labels are shortened to fit. Detailed diagnostics remain on COM1. Next is Part 00047 kernel startup timing.
+
+Part 00047 records TSC intervals at all seven boot stage boundaries, beginning after ExitBootServices and ending after the initial diagnostic frame and framebuffer log. COM1 reports deltas, total ticks, discovered CPUID.15H frequency and nanoseconds when available. The final screen footer displays milliseconds or millions of raw ticks. These readings include serial diagnostics and exclude firmware startup and the final timing report. Unknown frequency is never guessed. Missing or backward timestamps suppress timing without failing the boot. Part 00048 introduces visual boot progress.

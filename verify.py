@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00046_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00046_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00047_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00047_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -169,3 +169,18 @@ if os.getenv("RAM_MIB") == "384":
     assert report.groups()[:2] == ("TestCPU", "TestBoard")
 else:
     assert report[2] == "Not reported"
+
+# All seven durations are intervals, not cumulative values.
+stages = re.findall(r"\[boot-time\] stage=(\w+) ticks=(\d+) ns=(None|Some\(\d+\))",log)
+assert [r[0] for r in stages] == ["Faults","Platform","Map","Frames","Heap","Verified","Display"], stages
+total = re.findall(r"\[boot-time\] total_ticks=(\d+) hz=(\d+) total_ns=(None|Some\(\d+\))",log)
+assert len(total)==1
+ticks, hz = map(int,total[0][:2])
+assert ticks > 0 and ticks == sum(int(r[1]) for r in stages)
+def expected_ns(t):
+    return f"Some({int(t)*1000000000//hz})" if hz else "None"
+assert total[0][2] == expected_ns(ticks)
+assert all(r[2]==expected_ns(r[1]) for r in stages)
+assert log.index("Framebuffer ready") < log.index("[boot-time] stage=") < log.index("[boot-time] total_ticks=") < log.index("[init] stages=")
+footer = im.crop((x+154*s,y+176*s,x+288*s,y+183*s))
+assert list(footer.getdata()).count((167,186,212)) > 20*s*s

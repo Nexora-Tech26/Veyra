@@ -181,9 +181,12 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
 }
 
 unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
+    // Start measuring immediately on entry to the kernel, following ExitBootServices.
+    let has_tsc = core::arch::x86_64::__cpuid(1).edx & (1 << 4) != 0;
+    let sample = || has_tsc.then(ticks);
+    let mut progress = init::Progress::new(sample());
     fault::install();
-    let mut progress = init::Progress::default();
-    progress.advance(Stage::Faults).unwrap();
+    progress.advance(Stage::Faults, sample()).unwrap();
     let (rsp, rbp): (u64,u64);
     let tr: u16;
     asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags));
@@ -258,7 +261,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     // Inspect clocks after the interrupt controllers and CPU registers.
     clock_info();
     monotonic_init();
-    progress.advance(Stage::Platform).unwrap();
+    progress.advance(Stage::Platform, sample()).unwrap();
     let memory = match info.validate() {
         Ok(m) => m,
         Err(e) => {
@@ -420,7 +423,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         },
         Err(reason) => log(Warn, "acpi", format_args!("RSDP skipped: {}", reason)),
     }
-    progress.advance(Stage::Map).unwrap();
+    progress.advance(Stage::Map, sample()).unwrap();
     let mut mapped = 0u8;
     // The inherited UEFI identity map must still be active. Restrict reads
     // to RAM descriptors in the validated map, excluding MMIO and holes.
@@ -463,7 +466,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     let reused = frames.alloc_page().unwrap();
     assert_eq!(reused, a);
     log(Info, "pmm", format_args!("reused={:#x} double_free=rejected remaining={}", reused, frames.remaining));
-    progress.advance(Stage::Frames).unwrap();
+    progress.advance(Stage::Frames, sample()).unwrap();
     // Single boot CPU, interrupts masked. This image-owned storage is
     // borrowed once and remains separate from the physical frame pool.
     let mut heap = heap::Heap::new(&mut *core::ptr::addr_of_mut!(EARLY_HEAP.0));
@@ -479,7 +482,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     assert!(heap.allocate(65536, 1).is_none());
     log(Info, "heap", format_args!("capacity=65536 payload={} remaining={} aligned=4096 rw=ok oom=rejected",
         tag.len() + block.len(), heap.remaining()));
-    progress.advance(Stage::Heap).unwrap();
+    progress.advance(Stage::Heap, sample()).unwrap();
     // Exercise both allocators without dereferencing physical addresses.
     let before = frames.remaining;
     let mut samples: [&mut [u8]; 64] = core::array::from_fn(|i| {
@@ -515,7 +518,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         stop()
     }
     log(Info, "boot", format_args!("Memory checks passed: map frames heap"));
-    progress.advance(Stage::Verified).unwrap();
+    progress.advance(Stage::Verified, sample()).unwrap();
     let display = info.framebuffer.is_some();
     let used = pages - frames.remaining;
     log(Info, "pmm", format_args!("used={} free={} alloc={} release={}",
@@ -593,14 +596,29 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         log(Warn, "display", format_args!("No supported framebuffer"));
         serial(b"\r\nVEYRA_NO_FRAMEBUFFER\r\n");
     }
-    progress.advance(Stage::Display).unwrap();
+    progress.advance(Stage::Display, sample()).unwrap();
     assert!(progress.complete());
+    let hz = TSC_HZ.load(Ordering::Acquire);
+    let timing = progress.timing();
+    if let Some((stages,total)) = timing {
+        for (stage,delta) in init::ORDER.into_iter().zip(stages) {
+            log(Info,"boot-time",format_args!("stage={:?} ticks={} ns={:?}",
+                stage,delta,init::ticks_to_ns(delta,hz)));
+        }
+        log(Info,"boot-time",format_args!("total_ticks={} hz={} total_ns={:?}",
+            total,hz,init::ticks_to_ns(total,hz)));
+    } else {
+        log(Warn,"boot-time",format_args!("Timing unavailable: missing or regressing TSC"));
+    }
+    if let Some(s) = info.framebuffer {
+        s.draw_boot_time(timing.map(|(_,total)| total), timing.and_then(|(_,total)| init::ticks_to_ns(total,hz)));
+    }
     log(Info, "init", format_args!(
         "stages=7/7 memory=ok mappings={}/2 display={} clock={} pic_masked={}",
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00046_READY\r\n");
+    serial(b"\r\nVEYRA_PART00047_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
