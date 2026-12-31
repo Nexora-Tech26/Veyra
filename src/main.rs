@@ -202,8 +202,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         progress.advance(stage, sample()).unwrap();
         let n = progress.completed();
         if let Some(s) = info.framebuffer {
-            if progress.complete() { s.finish_progress(n); }
-            else { s.draw_progress(n,label); }
+            if !progress.complete() { s.draw_progress(n,label); }
         }
         log(Info,"progress",format_args!("completed={}/7 stage={:?}",n,stage));
     };
@@ -601,6 +600,10 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         }
         log(Info,"cpu",format_args!("Model: {}",core::str::from_utf8(&brand).unwrap_or("UNKNOWN").trim_matches(char::from(0)).trim()));
     }
+    let mut report = screen::BootSummary {
+        completed: progress.completed(), mapped, pic_masked: master == 255 && slave == 255,
+        display, memory_ok: true, exit_attempt: info.exit_attempt, free_pages: frames.remaining,
+    };
     if let Some(s) = info.framebuffer {
         let (format, pitch) = s.format();
         log(
@@ -608,7 +611,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             "display",
             format_args!("format={} pitch_pixels={}", format, pitch),
         );
-        s.draw(&hw);
+        s.draw(&hw, &report);
         log(Info,"display",format_args!("hardware cpu=[{}] board=[{}] ram_KiB={:?}",
             hw.cpu.value(), hw.board.value(), hw.kib));
         log(Info, "display", format_args!("Framebuffer ready"));
@@ -619,6 +622,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     }
     advance(&mut progress,Stage::Display,"Display checked");
     assert!(progress.complete());
+    report.completed = progress.completed();
     let hz = TSC_HZ.load(Ordering::Acquire);
     let timing = progress.timing();
     if let Some((stages,total)) = timing {
@@ -632,6 +636,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         log(Warn,"boot-time",format_args!("Timing unavailable: missing or regressing TSC"));
     }
     if let Some(s) = info.framebuffer {
+        s.finish_progress(&report);
         s.draw_boot_time(timing.map(|(_,total)| total), timing.and_then(|(_,total)| init::ticks_to_ns(total,hz)));
     }
     log(Info, "init", format_args!(
@@ -639,7 +644,9 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00049_READY\r\n");
+    log(Info,"startup",format_args!("milestone=2 status={} stages={}/7 memory={} mappings={}/2 pic_masked={} display={} exit_attempt={} free_pages={}",
+        report.status(),report.completed,report.memory_ok,report.mapped,report.pic_masked,report.display,report.exit_attempt,report.free_pages));
+    serial(b"\r\nVEYRA_PART00050_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

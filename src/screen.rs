@@ -40,6 +40,57 @@ pub struct Hardware {
     pub speed: Option<u32>,
 }
 
+// The report is populated from actual completed boot checks, not cosmetic
+// progress. A completed boot may still be degraded (e.g. serial-only).
+#[derive(Default)]
+pub struct BootSummary {
+    pub completed: usize,
+    pub mapped: u8,
+    pub pic_masked: bool,
+    pub display: bool,
+    pub memory_ok: bool,
+    pub exit_attempt: u32,
+    pub free_pages: u64,
+}
+
+impl BootSummary {
+    pub fn status(&self) -> &'static str {
+        if self.completed != 7 { "initializing" }
+        else if self.mapped == 2 && self.pic_masked && self.display && self.memory_ok
+            && (1..=3).contains(&self.exit_attempt) { "ready" }
+        else { "degraded" }
+    }
+}
+
+#[test]
+fn boot_summary_reports_degraded_checks() {
+    let mut report = BootSummary {
+        completed: 6, mapped: 2, pic_masked: true, display: true,
+        memory_ok: true, exit_attempt: 1, free_pages: 17,
+    };
+    assert_eq!(report.status(),"initializing");
+    report.completed = 7;
+    assert_eq!(report.status(),"ready");
+    for attempt in [2,3] {
+        report.exit_attempt = attempt;
+        assert_eq!(report.status(),"ready");
+    }
+    report.exit_attempt = 0;
+    assert_eq!(report.status(),"degraded");
+    report.exit_attempt = 1;
+    report.mapped = 1;
+    assert_eq!(report.status(),"degraded");
+    report.mapped = 2;
+    report.pic_masked = false;
+    assert_eq!(report.status(),"degraded");
+    report.pic_masked = true;
+    report.display = false;
+    assert_eq!(report.status(),"degraded");
+    report.display = true;
+    report.memory_ok = false;
+    assert_eq!(report.status(),"degraded");
+}
+
 #[test]
 fn hardware_fields_fit() {
     let mut l = Label::default();
@@ -248,19 +299,53 @@ impl Screen {
         }
         .write_fmt(args);
     }
-    // Updates only the panel after the initial clear. Progress is a stage count,
-    // not an estimated time. Display (stage 7) is rendered on the dashboard.
-    pub fn draw_progress(self, completed: usize, label: &str) {
+    // Shared layout: startup and final hardware report use identical anchors.
+    fn boot_origin(self) -> (usize,usize,usize) {
         let s = (self.w / 320).min(self.h / 200).min(4);
-        let x = (self.w - 288 * s) / 2;
-        let y = (self.h - 96 * s) / 2;
+        ((self.w - 288*s)/2,(self.h - 184*s)/2,s)
+    }
+
+    fn boot_header(self, status: &str) {
+        let (x,y,s) = self.boot_origin();
+        self.rect(x,y,288*s,28*s,0x17263b);
+        self.line(x+6*s,y+3*s,2*s,WHITE,format_args!("Veyra"));
+        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00050"));
+        let (bg,fg,label) = match status {
+            "ready" => (0x203f39,MINT,"BOOT READY"),
+            "degraded" => (0x493717,0xffcf78,"CHECK WARNINGS"),
+            _ => (0x263e62,WHITE,"INITIALIZING"),
+        };
+        self.rect(x+180*s,y+4*s,102*s,18*s,bg);
+        self.line(x+185*s,y+10*s,s,fg,format_args!("{}",label));
+    }
+
+    fn boot_stages(self, completed: usize) {
+        let (x,y,s) = self.boot_origin();
+        // These labels match init::ORDER: Faults, Platform, Map, Frames,
+        // Heap, Verified, Display. Filled indicators mean checked stages.
+        for (i,label) in ["IDT","CPU","MAP","PMM","HEAP","TEST","GOP"].into_iter().enumerate() {
+            let px=x+(5+40*i)*s;
+            let (bg,fg) = if i < completed { (0x203f39,MINT) } else { (0x263e62,DIM) };
+            self.rect(px,y+32*s,38*s,16*s,bg);
+            self.line(px+5*s,y+36*s,s,fg,format_args!("{}",label));
+            self.rect(px,y+46*s,38*s,2*s,if i < completed { MINT } else { bg });
+        }
+        self.stage_bar(x,y+172*s,288*s,2*s,completed);
+    }
+
+    // Only the first frame clears the whole screen.
+    pub fn draw_progress(self, completed: usize, label: &str) {
+        let (x,y,s) = self.boot_origin();
         if completed == 0 { self.rect(0,0,self.w,self.h,0x0b1322); }
-        self.rect(x,y,288*s,96*s,0x17263b);
-        self.line(x+12*s,y+12*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+12*s,y+35*s,s,DIM,format_args!("Initializing Velix"));
-        self.line(x+12*s,y+52*s,s,WHITE,format_args!("{}",label));
-        self.line(x+246*s,y+52*s,s,MINT,format_args!("{}/7",completed.min(7)));
-        self.stage_bar(x+12*s,y+70*s,264*s,8*s,completed);
+        self.boot_header("initializing");
+        self.boot_stages(completed);
+        self.rect(x,y+53*s,288*s,113*s,0x17263b);
+        self.line(x+12*s,y+73*s,2*s,WHITE,format_args!("Starting Velix"));
+        self.line(x+12*s,y+102*s,s,DIM,format_args!("{}",label));
+        self.line(x+12*s,y+128*s,s,MINT,format_args!("{} of 7 stages checked",completed.min(7)));
+        self.stage_bar(x+12*s,y+144*s,264*s,8*s,completed);
+        self.rect(x,y+176*s,288*s,8*s,0x0b1322);
+        self.line(x+6*s,y+176*s,s,DIM,format_args!("Kernel initialization"));
     }
 
     fn stage_bar(self, x: usize, y: usize, w: usize, h: usize, completed: usize) {
@@ -268,33 +353,27 @@ impl Screen {
         self.rect(x,y,w * completed.min(7) / 7,h,MINT);
     }
 
-    pub fn finish_progress(self, completed: usize) {
-        let s = (self.w / 320).min(self.h / 200).min(4);
-        let x = (self.w - 288 * s) / 2;
-        let y = (self.h - 184 * s) / 2;
-        self.stage_bar(x,y+172*s,288*s,2*s,completed);
+    pub fn finish_progress(self, report: &BootSummary) {
+        let (x,y,s) = self.boot_origin();
+        self.boot_header(report.status());
+        self.boot_stages(report.completed);
         self.rect(x,y+176*s,146*s,7*s,0x0b1322);
-        self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot complete {}/7",completed.min(7)));
+        self.line(x+6*s,y+176*s,s,MINT,format_args!("Stages checked {}/7",report.completed.min(7)));
     }
 
-    pub fn draw(self, hw: &Hardware) {
-        let s = (self.w / 320).min(self.h / 200).min(4);
-        let x = (self.w - 288 * s) / 2;
-        let y = (self.h - 184 * s) / 2;
+    pub fn draw(self, hw: &Hardware, report: &BootSummary) {
+        let (x,y,s) = self.boot_origin();
         self.rect(0,0,self.w,self.h,0x0b1322);
-        self.rect(x,y,288*s,32*s,0x17263b);
-        self.line(x+8*s,y+5*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+8*s,y+22*s,s,DIM,format_args!("Velix / 00049 / AMD64"));
-        self.rect(x+180*s,y+5*s,100*s,22*s,0x263e62);
-        self.line(x+185*s,y+13*s,s,WHITE,format_args!("HARDWARE REPORT"));
+        self.boot_header(report.status());
+        self.boot_stages(report.completed);
         let cell = |col:usize,row:usize,title:&str,value:fmt::Arguments| {
             let px=x+col*146*s;
-            let py=y+(38+row*34)*s;
+            let py=y+(53+row*25)*s;
             let color=if col==0 { MINT } else { 0x94bbff };
-            self.rect(px,py,142*s,30*s,0x17263b);
-            self.rect(px,py,2*s,30*s,color);
-            self.line(px+8*s,py+4*s,s,color,format_args!("{}",title));
-            self.line(px+8*s,py+17*s,s,WHITE,value);
+            self.rect(px,py,142*s,22*s,0x17263b);
+            self.rect(px,py,2*s,22*s,color);
+            self.line(px+8*s,py+2*s,s,color,format_args!("{}",title));
+            self.line(px+8*s,py+12*s,s,WHITE,value);
         };
         cell(0,0,"FIRST CPU",format_args!("{}",hw.cpu.value()));
         match (hw.cores,hw.threads) {
@@ -307,14 +386,19 @@ impl Screen {
             None => cell(0,1,"SYSTEM RAM",format_args!("Not reported")),
         }
         match hw.speed {
-            Some(v) => cell(1,1,"FIRST MODULE",format_args!("{} MT/s",v)),
+            Some(v) => cell(1,1,"FIRST MODULE SPEED",format_args!("{} MT/s",v)),
             None => cell(1,1,"FIRST MODULE SPEED",format_args!("Not reported")),
         }
         cell(0,2,"BOARD MAKER",format_args!("{}",hw.maker.value()));
         cell(1,2,"BOARD MODEL",format_args!("{}",hw.board.value()));
         cell(0,3,"BIOS VERSION",format_args!("{}",hw.bios.value()));
         cell(1,3,"BIOS RELEASE",format_args!("{}",hw.date.value()));
-        self.line(x+8*s,y+176*s,s,MINT,format_args!("Checking display..."));
+        self.rect(x,y+153*s,288*s,17*s,0x17263b);
+        self.line(x+4*s,y+154*s,s,DIM,format_args!("UEFI {}/3  Mappings {}/2  PIC {}",report.exit_attempt,report.mapped,
+            if report.pic_masked { "masked" } else { "warning" }));
+        self.line(x+4*s,y+162*s,s,if report.memory_ok { MINT } else { 0xffcf78 },
+            format_args!("Memory {}  Free {} pages",if report.memory_ok { "verified" } else { "warning" },report.free_pages));
+        self.line(x+6*s,y+176*s,s,MINT,format_args!("Stages checked {}/7",report.completed.min(7)));
         self.line(x+154*s,y+176*s,s,DIM,format_args!("Measuring init..."));
     }
 
@@ -351,7 +435,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00049"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00050"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
@@ -617,7 +701,7 @@ mod tests {
         assert_eq!(v[0], 0xff0000);
         assert_eq!(v[3], 0xff0000);
         assert_eq!(v[4], 0);
-        s.draw(&Hardware::default());
+        s.draw(&Hardware::default(), &BootSummary::default());
         assert!(v[..323 * 200]
             .chunks_exact(323)
             .all(|row| row[320..] == [0; 3]));
@@ -630,13 +714,31 @@ mod tests {
         let s = unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
         for n in 0..=7 {
             s.draw_progress(n,"Stage");
-            let strip = &v[122*323+28..122*323+292];
-            let filled = 264*n/7;
+            let strip = &v[180*323+16..180*323+304];
+            let filled = 288*n/7;
+            for i in 0..7 {
+                let px=16+5+40*i;
+                assert_eq!(v[54*323+px],if i < n { MINT } else { 0x263e62 });
+            }
             assert!(strip[..filled].iter().all(|&p| p == MINT));
             assert!(strip[filled..].iter().all(|&p| p == 0x263e62));
         }
         assert!(v[..323*200].chunks_exact(323).all(|row| row[320..] == [0xdeadbeef;3]));
         assert_eq!(v[323*200],0xdeadbeef);
+    }
+
+    #[test]
+    fn final_dashboard_status_pixels() {
+        let mut v = vec![0_u32; 323 * 200];
+        let s = unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
+        let mut report = BootSummary { completed: 7,mapped: 2,pic_masked: true,display: true,
+            memory_ok: true,exit_attempt: 2,free_pages: 1 };
+        s.draw(&Hardware::default(),&report);
+        assert_eq!(v[12*323+196],0x203f39);
+        report.mapped=1;
+        s.finish_progress(&report);
+        assert_eq!(v[12*323+196],0x493717);
+        assert_eq!(v[180*323+303],MINT);
     }
 
     #[test]

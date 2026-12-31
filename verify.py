@@ -14,9 +14,9 @@ im.save("out/screen.png")
 s = min(im.width//320, im.height//200, 4)
 x, y = (im.width-288*s)//2, (im.height-184*s)//2
 assert s and im.getpixel((x,y)) == (23,38,59)
-for offset in [38,72,106,140]:
+for offset in [53,78,103,128]:
     assert im.getpixel((x,y+offset*s)) == (87,230,191)
-for top in [55,89,123,157]:
+for top in [65,90,115,140]:
     line = im.crop((x,y+top*s,x+288*s,y+(top+7)*s))
     assert {rgb:n for n,rgb in line.getcolors()}.get((240,246,255),0) > 20*s*s
 # These bounds apply to the QEMU smoke-test machine.
@@ -81,13 +81,13 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00049_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00049_READY") < log.index("[kernel] Boot test complete")
-assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
-for top in (38,72,106,140):
+assert log.splitlines().count("VEYRA_PART00050_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00050_READY") < log.index("[kernel] Boot test complete")
+assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
+for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
     for dx in (0,146):
-        panel = im.crop((x+dx*s,y+(top+17)*s,x+(dx+142)*s,y+(top+24)*s))
+        panel = im.crop((x+dx*s,y+(top+12)*s,x+(dx+142)*s,y+(top+19)*s))
         assert list(panel.getdata()).count((240,246,255)) > 20*s*s
 
 handoff = re.search(r"UEFI revision=(0x[0-9a-f]+) exit_attempt=([123]) map_checksum=0x[0-9a-f]{8} verified", log)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00049_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00050_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -200,3 +200,16 @@ assert int(entries)>0
 assert re.search(rf"exit_attempt={attempt} map_checksum={checksum} verified",log)
 assert re.search(rf"\[memory\] entries={entries} free_pages=",log)
 assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.index("map_checksum="+checksum+" verified")
+
+# Final milestone report must match the verified kernel facts, including
+# the actual UEFI attempt and remaining physical frame count.
+startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
+assert startup == [(attempt,str(remaining))],startup
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00050_READY")
+for i in range(7):
+    px=x+(5+40*i)*s
+    assert im.getpixel((px,y+46*s)) == (87,230,191),i
+    assert im.getpixel((px+38*s-1,y+48*s-1)) == (87,230,191),i
+checks = im.crop((x,y+153*s,x+288*s,y+170*s))
+assert list(checks.getdata()).count((87,230,191)) > 20*s*s
+assert list(checks.getdata()).count((167,186,212)) > 20*s*s
