@@ -9,3 +9,4 @@ panic = "abort"
 test-panic = []
 test-ud = []
 test-bp = []
+test-retry = []

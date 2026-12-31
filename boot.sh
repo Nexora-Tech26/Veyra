@@ -6,6 +6,7 @@ mode=normal
 features=()
 marker=VEYRA_KERNEL_BOOT_OK
 case "${1:-}" in
+ --test-retry) mode=retry; features=(--features test-retry); shift;;
  --test-panic) mode=panic; marker=VEYRA_PANIC; features=(--features test-panic); shift;;
  --test-ud) mode=ud; marker=VEYRA_EXCEPTION; features=(--features test-ud); shift;;
  --test-bp) mode=bp; marker=VEYRA_EXCEPTION; features=(--features test-bp); shift;;
@@ -24,17 +25,17 @@ objdump -h -p out/BOOTX64.EFI >out/layout.txt
 grep -q 'pei-x86-64' out/layout.txt
 grep -q 'EFI application' out/layout.txt
 for section in .text .data .rdata .reloc; do grep -Fq "$section " out/layout.txt; done
-img=out/Veyra-Part00048-AMD64.img
+img=out/Veyra-Part00049-AMD64.img
 rm -f "$img"
 truncate -s 16M "$img"
 mformat -N 8 -i "$img" ::
 mmd -i "$img" ::EFI ::EFI/BOOT
 mcopy -i "$img" out/BOOTX64.EFI ::EFI/BOOT/
-iso=out/Veyra-Part00048-AMD64.iso
+iso=out/Veyra-Part00049-AMD64.iso
 rm -f "$iso"
 touch -d "@$SOURCE_DATE_EPOCH" "$img" out/BOOTX64.EFI
 xorriso -as mkisofs --modification-date=2026010100000000 --set_all_file_dates 2026010100000000 -V VEYRA -o "$iso" -e boot.img -no-emul-boot -graft-points "boot.img=$img" "EFI/BOOT/BOOTX64.EFI=out/BOOTX64.EFI"
-(cd out && sha256sum Veyra-Part00048-AMD64.iso > SHA256SUMS)
+(cd out && sha256sum Veyra-Part00049-AMD64.iso > SHA256SUMS)
 # Verify the published ISO, not only the staging files.
 (
     cd out
@@ -80,8 +81,14 @@ for i in {1..300}; do
     cat "$log"
     echo "screendump out/screen.ppm" >&3
     sleep 1
-    if [[ $mode == normal ]]; then
+    if [[ $mode == normal || $mode == retry ]]; then
         python3 "$root/verify.py"
+        if [[ $mode == retry ]]; then
+            grep -Fq "ExitBootServices attempt=1 status=0x8000000000000002" "$log"
+            grep -Fq "exit_attempt=2 map_checksum=" "$log"
+            mkdir -p "$root/out"
+            cp "$log" "$root/out/retry.log"
+        fi
     else
         python3 "$root/verify_fault.py" "$mode"
         mkdir -p "$root/out"

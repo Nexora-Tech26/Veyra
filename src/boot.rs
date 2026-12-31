@@ -2,6 +2,38 @@
 pub const CAPACITY: usize = 128 * 1024;
 pub const VERSION: u32 = 2;
 pub const EXIT_LIMIT: u32 = 3;
+pub const EFI_INVALID_PARAMETER: usize = (1usize << (usize::BITS - 1)) | 2;
+
+// Only an invalid map key is recoverable. A new complete map and key
+// must be acquired on every retry; never retry a permanently failed exit.
+pub fn retry_exit(status: usize, attempt: u32) -> bool {
+    status == EFI_INVALID_PARAMETER && (1..EXIT_LIMIT).contains(&attempt)
+}
+
+// Validate the metadata before reading even one byte of the map.
+pub fn map_layout(size: usize, stride: usize, version: u32) -> Result<(), Error> {
+    if version != 1 { return Err(Error::Protocol); }
+    if size == 0 || size > CAPACITY || stride < 40 || stride % 8 != 0 || size % stride != 0 {
+        return Err(Error::Layout);
+    }
+    Ok(())
+}
+
+#[test]
+fn exit_retry_and_preflight() {
+    for attempt in 0..=4 {
+        assert_eq!(retry_exit(EFI_INVALID_PARAMETER, attempt), attempt == 1 || attempt == 2);
+        for status in [0,1,EFI_INVALID_PARAMETER+1,usize::MAX] {
+            assert!(!retry_exit(status,attempt));
+        }
+    }
+    assert_eq!(map_layout(48,48,1),Ok(()));
+    assert_eq!(map_layout(CAPACITY,64,1),Ok(()));
+    for (size,stride) in [(0,48),(48,0),(48,39),(48,41),(49,48),(CAPACITY+1,48),(48,56)] {
+        assert_eq!(map_layout(size,stride,1),Err(Error::Layout));
+    }
+    assert_eq!(map_layout(48,48,2),Err(Error::Protocol));
+}
 
 // Detect accidental changes between firmware exit and kernel validation.
 pub fn map_checksum(data: &[u8]) -> u32 {
@@ -202,20 +234,13 @@ fn range(d: &[u8]) -> Result<core::ops::Range<u64>, Error> {
 
 impl<F> BootInfo<'_, F> {
     pub fn validate(&self) -> Result<MemorySummary, Error> {
-        if self.version != VERSION || self.descriptor_version != 1
+        if self.version != VERSION
             || self.uefi_revision >> 16 < 2 || !(1..=EXIT_LIMIT).contains(&self.exit_attempt) {
             return Err(Error::Protocol);
         }
         let data = self.map;
         let step = self.stride;
-        if data.is_empty()
-            || data.len() > CAPACITY
-            || step < 40
-            || step % 8 != 0
-            || data.len() % step != 0
-        {
-            return Err(Error::Layout);
-        }
+        map_layout(data.len(), step, self.descriptor_version)?;
         if map_checksum(data) != self.checksum {
             return Err(Error::Integrity);
         }

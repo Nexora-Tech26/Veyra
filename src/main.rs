@@ -143,12 +143,22 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             );
             break;
         }
-        if size > boot::CAPACITY {
+        if let Err(e) = boot::map_layout(size,stride,version) {
+            log(Error,"uefi",format_args!("Memory map preflight failed: {:?} size={} stride={} version={}",e,size,stride,version));
             break;
         }
+        // Capture the integrity receipt before ExitBootServices. No EFI call
+        // or allocation occurs between GetMemoryMap and the exit attempt.
+        let checksum = {
+            let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),size);
+            boot::map_checksum(bytes)
+        };
+        // Isolated CI image: exercise the real firmware's stale-key rejection.
+        if cfg!(feature = "test-retry") && attempt == 1 { key ^= 1; }
         let result = exit(image, key);
         if result == 0 {
             asm!("cli");
+            log(Info,"handoff",format_args!("map_preflight=ok entries={} attempt={} checksum={:#010x}",size/stride,attempt,checksum));
             // Firmware will never write BUFFER again after successful exit.
             let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(), size);
             kernel(boot::BootInfo {
@@ -156,7 +166,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
                 firmware,
                 uefi_revision: revision,
                 exit_attempt: attempt,
-                checksum: boot::map_checksum(bytes),
+                checksum,
                 map: bytes,
                 stride,
                 descriptor_version: version,
@@ -168,7 +178,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             "uefi",
             format_args!("ExitBootServices attempt={} status={:#x}", attempt, result),
         );
-        if result != ((1usize << 63) | 2) {
+        if !boot::retry_exit(result,attempt) {
             break;
         }
     }
@@ -629,7 +639,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00048_READY\r\n");
+    serial(b"\r\nVEYRA_PART00049_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

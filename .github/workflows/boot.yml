@@ -31,15 +31,16 @@ jobs:
           ./boot.sh
           cmp /tmp/first.efi out/BOOTX64.EFI
       - run: bash memory-test.sh
+      - run: ./boot.sh --test-retry
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00048-AMD64
+          name: Veyra-Part00049-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00048-AMD64.iso
+            out/Veyra-Part00049-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -48,6 +49,7 @@ jobs:
             out/screen.png
             out/layout.txt
             out/iso-verification.txt
+            out/retry.log
             out/panic.*
             out/ud.*
             out/bp.*

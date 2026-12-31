@@ -1,5 +1,5 @@
-# Veyra — Part 00048 / Live boot progress
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00048-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00049 / Reliable UEFI handoff
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00049-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
 The boot dashboard displays CPU, RAM, board and BIOS information from SMBIOS. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
@@ -92,3 +92,5 @@ Part 00046 shows the first populated processor, system RAM total, first device s
 Part 00047 records TSC intervals at all seven boot stage boundaries, beginning after ExitBootServices and ending after the initial diagnostic frame and framebuffer log. COM1 reports deltas, total ticks, discovered CPUID.15H frequency and nanoseconds when available. The final screen footer displays milliseconds or millions of raw ticks. These readings include serial diagnostics and exclude firmware startup and the final timing report. Unknown frequency is never guessed. Missing or backward timestamps suppress timing without failing the boot. Part 00048 introduces visual boot progress.
 
 Part 00048 draws a live progress panel after installing fault handlers. Each completed stage advances the same ordered state machine used for timing, and COM1 reports all transitions even without graphics. The hardware dashboard receives a full progress bar after display checking. The count is stage-based, not a time estimate; updates may pass too quickly to see on fast machines. Timing includes progress drawing. Next is Part 00049 boot handoff stabilization.
+
+Part 00049 validates the final memory-map descriptor layout before ExitBootServices and captures its checksum before the call. After a successful exit the kernel independently checks the same receipt. An invalid map key is the only retriable exit error, with a fresh map on every attempt and a three-attempt limit. A separate CI-only image intentionally supplies a wrong key on its first attempt, verifies actual OVMF rejection and boots on the second attempt; the published ISO does not inject errors. The preallocated buffer remains limited to 128 KiB and only descriptor version 1 is supported. Part 00050 completes Milestone 2: extended boot startup.
