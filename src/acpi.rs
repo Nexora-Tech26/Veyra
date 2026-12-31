@@ -383,7 +383,7 @@ fn sm_entry(kind: u8, b: &[u8]) -> Result<(u8,u8,u64,usize), &'static str> {
     Ok((major, minor, addr, size))
 }
 
-fn manufacturer(limit: usize, get: impl Fn(usize)->u8, out: &mut [u8;64]) -> Result<usize,&'static str> {
+fn sm_field(record: u8, field: usize, limit: usize, get: impl Fn(usize)->u8, out: &mut [u8;64]) -> Result<usize,&'static str> {
     let mut p = 0;
     while p + 4 <= limit {
         let kind = get(p);
@@ -394,10 +394,10 @@ fn manufacturer(limit: usize, get: impl Fn(usize)->u8, out: &mut [u8;64]) -> Res
         let mut end = start;
         while end+1 < limit && (get(end) != 0 || get(end+1) != 0) { end += 1; }
         if end+1 >= limit { return Err("unterminated strings"); }
-        if kind == 1 {
-            if len < 8 { return Err("short system record"); }
-            let target = get(p+4) as usize;
-            if target == 0 { return Err("unspecified manufacturer"); }
+        if kind == record {
+            if field >= len || len < 8 { return Err("short system record"); }
+            let target = get(p+field) as usize;
+            if target == 0 { return Err("unspecified field"); }
             let (mut index, mut n) = (1,0);
             for i in start..end {
                 let c = get(i);
@@ -411,11 +411,14 @@ fn manufacturer(limit: usize, get: impl Fn(usize)->u8, out: &mut [u8;64]) -> Res
         }
         p = end+2;
     }
-    Err("no system record")
+    Err("record absent")
 }
 
 // Only follow bounded pointers in the inherited firmware memory map.
-pub unsafe fn smbios<'a>(entry: (u8,u64), map: &[u8], stride: usize, out: &'a mut [u8;64])
+#[derive(Clone, Copy)]
+pub enum Identity { System, BoardMaker, BoardModel, BoardVersion }
+
+pub unsafe fn smbios<'a>(identity: Identity, entry: (u8,u64), map: &[u8], stride: usize, out: &'a mut [u8;64])
     -> Result<(u8,u8,&'a str), &'static str> {
     let (kind, base) = entry;
     let available = extent(base,map,stride)?;
@@ -427,7 +430,13 @@ pub unsafe fn smbios<'a>(entry: (u8,u64), map: &[u8], stride: usize, out: &'a mu
     for i in 0..len { buf[i] = read(base,i); }
     let (major,minor,addr,size) = sm_entry(kind,&buf[..len])?;
     let limit = extent(addr,map,stride)?.min(size).min(1024*1024);
-    let n = manufacturer(limit, |i| read(addr,i), out)?;
+    let (record, field) = match identity {
+        Identity::System => (1,4),
+        Identity::BoardMaker => (2,4),
+        Identity::BoardModel => (2,5),
+        Identity::BoardVersion => (2,6),
+    };
+    let n = sm_field(record, field, limit, |i| read(addr,i), out)?;
     Ok((major,minor,core::str::from_utf8(&out[..n]).unwrap()))
 }
 
@@ -436,9 +445,9 @@ fn smbios_records() {
     let data = b"\x00\x04\0\0\0\0\x01\x08\0\0\x02\0\0\0first\0Test\nPC\0\0";
     let mut out = [0;64];
     for n in 0..data.len() {
-        assert!(manufacturer(n, |i| data[..n][i], &mut out).is_err());
+        assert!(sm_field(1,4,n, |i| data[..n][i], &mut out).is_err());
     }
-    let n = manufacturer(data.len(), |i| data[i], &mut out).unwrap();
+    let n = sm_field(1,4,data.len(), |i| data[i], &mut out).unwrap();
     assert_eq!(&out[..n], b"Test?PC");
     let mut b = [0u8;24];
     b[..5].copy_from_slice(b"_SM3_");
@@ -447,4 +456,17 @@ fn smbios_records() {
     assert_eq!(sm_entry(3,&b),Ok((3,0,65536,64)));
     b[8]^=1;
     assert!(sm_entry(3,&b).is_err());
+}
+
+#[test]
+fn baseboard_fields() {
+    let b = b"\x01\x08\0\0\x01\0\0\0System\0\0\x02\x08\0\0\x02\x01\x03\0Model\0Maker\0RevA\0\0";
+    let mut out = [0;64];
+    for (field, expected) in [(4,"Maker"),(5,"Model"),(6,"RevA")] {
+        let n = sm_field(2,field,b.len(),|i| b[i],&mut out).unwrap();
+        assert_eq!(&out[..n], expected.as_bytes());
+    }
+    assert!(sm_field(2,7,b.len(),|i| b[i],&mut out).is_err());
+    assert!(sm_field(2,4,b.len()-1,|i| b[i],&mut out).is_err());
+    assert!(sm_field(2,4,16,|i| b[i],&mut out).is_err());
 }

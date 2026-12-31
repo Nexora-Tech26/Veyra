@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00039_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00039_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00040_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00040_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -130,3 +130,9 @@ assert len(hpet) == 1, hpet
 assert int(hpet[0][0], 16) == 0xfed00000 and 3 <= int(hpet[0][1]) <= 32
 
 assert re.search(r"\[smbios\] version=[23]\.\d+ manufacturer=\[QEMU\]", log), log[-3500:]
+
+for key, expected_value in [("manufacturer","VelixLab"), ("model","TestBoard"), ("version","RevB")]:
+    lines = [line for line in log.splitlines() if f"[board] {key}" in line]
+    assert len(lines) == 1, lines
+    if os.getenv("RAM_MIB") == "384":
+        assert lines[0].endswith(f"{key}=[{expected_value}]"), lines

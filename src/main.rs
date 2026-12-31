@@ -280,9 +280,18 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         fw.tables.min(4096), t.acpi.0, t.acpi.1, t.smbios.0, t.smbios.1));
     if fw.tables > 4096 { log(Warn, "tables", format_args!("Directory scan capped at 4096")); }
     let mut maker = [0;64];
-    match acpi::smbios(t.smbios, info.map, info.stride, &mut maker) {
+    use acpi::Identity;
+    match acpi::smbios(Identity::System, t.smbios, info.map, info.stride, &mut maker) {
         Ok((major,minor,name)) => log(Info,"smbios",format_args!("version={}.{} manufacturer=[{}]", major,minor,name)),
         Err(e) => log(Warn,"smbios",format_args!("Skipped: {}",e)),
+    }
+    for (label, field) in [("manufacturer", Identity::BoardMaker),
+                           ("model", Identity::BoardModel),
+                           ("version", Identity::BoardVersion)] {
+        match acpi::smbios(field, t.smbios, info.map, info.stride, &mut maker) {
+            Ok((_,_,name)) => log(Info,"board",format_args!("{}=[{}]",label,name)),
+            Err(reason) => log(Warn,"board",format_args!("{} unavailable ({})",label,reason)),
+        }
     }
     match acpi::inspect(t.acpi.1, info.map, info.stride) {
         Ok(root) => { log(Info, "acpi", format_args!(
@@ -542,7 +551,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00039_READY\r\n");
+    serial(b"\r\nVEYRA_PART00040_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
