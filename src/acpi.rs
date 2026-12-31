@@ -480,6 +480,7 @@ fn baseboard_fields() {
 
 #[derive(Debug,PartialEq)]
 pub struct Dimm {
+    pub array: u16,
     pub kib: Option<u64>,
     pub kind: &'static str,
     pub speed: Option<u32>,
@@ -506,7 +507,7 @@ fn dimm(b: &[u8]) -> Result<Dimm, &'static str> {
         0xffff => b.get(84..88).map(|v| u32::from_le_bytes(v.try_into().unwrap()) & 0x7fff_ffff).filter(|v| *v != 0),
         n => Some(n as u32),
     });
-    Ok(Dimm { kib, kind, speed })
+    Ok(Dimm { array: u16::from_le_bytes([b[4],b[5]]), kib, kind, speed })
 }
 
 fn memory_records<T>(kind_id: u8, decode: fn(&[u8])->Result<T,&'static str>,
@@ -553,7 +554,7 @@ fn ram_devices() {
     b[28..32].copy_from_slice(&65536u32.to_le_bytes());
     b[21..23].fill(255);
     b[84..88].copy_from_slice(&70000u32.to_le_bytes());
-    assert_eq!(dimm(&b).unwrap(),Dimm{kib:Some(67108864),kind:"DDR5",speed:Some(70000)});
+    assert_eq!(dimm(&b).unwrap(),Dimm{array:0,kib:Some(67108864),kind:"DDR5",speed:Some(70000)});
     let mut data=b.to_vec();
     data.extend([0,0]);
     b[12..14].copy_from_slice(&0x8100u16.to_le_bytes());
@@ -623,4 +624,101 @@ fn memory_array_limits() {
     let mut modes=Vec::new();
     assert_eq!(memory_records(16,memory_array,data.len(),|i| data[i],|_,a|modes.push(a.correction)),Ok(2));
     assert_eq!(modes,["unknown","none"]);
+}
+
+#[derive(Default)]
+pub struct Group {
+    pub handle: u16,
+    pub slots: usize,
+    pub used: usize,
+    pub empty: usize,
+    pub unknown: usize,
+    pub kib: u64,
+    limit: u64,
+    system: bool,
+}
+
+impl Group {
+    pub fn status(&self) -> &'static str {
+        let records = self.used + self.empty;
+        if records > self.slots || (self.limit != 0 && self.kib > self.limit / 1024) {
+            "conflict"
+        } else if records < self.slots || self.unknown > 0 || self.limit == 0 {
+            "incomplete"
+        } else { "ok" }
+    }
+}
+
+#[derive(Default)]
+pub struct Topology {
+    groups: [Group; 32],
+    count: usize,
+    pub invalid: bool,
+}
+
+impl Topology {
+    pub fn groups(&self) -> &[Group] { &self.groups[..self.count] }
+
+    pub fn add(&mut self, a: &MemoryArray) {
+        if self.count == self.groups.len() || self.groups().iter().any(|g| g.handle == a.handle) {
+            self.invalid = true;
+            return;
+        }
+        self.groups[self.count] = Group { handle: a.handle, slots: a.slots as usize,
+            limit: a.bytes, system: a.usage == 3, ..Group::default() };
+        self.count += 1;
+    }
+
+    pub fn link(&mut self, handle: u16, kib: Option<u64>) {
+        let Some(g) = self.groups[..self.count].iter_mut().find(|g| g.handle == handle) else {
+            self.invalid = true;
+            return;
+        };
+        if kib == Some(0) { g.empty += 1; return; }
+        g.used += 1;
+        if let Some(size) = kib { g.kib += size; } else { g.unknown += 1; }
+    }
+
+    pub fn total(&self) -> Option<u64> {
+        if self.invalid { return None; }
+        let mut total = None;
+        for g in self.groups().iter().filter(|g| g.system) {
+            if g.status() != "ok" { return None; }
+            total = Some(total.unwrap_or(0u64).checked_add(g.kib)?);
+        }
+        total
+    }
+}
+
+#[test]
+fn topology_handles_gaps_and_conflicts() {
+    let mut t = Topology::default();
+    let mut a = MemoryArray { handle: 9, usage: 3, bytes: 4096, slots: 2, correction: "none" };
+    t.add(&a);
+    a.handle = 5;
+    t.add(&a);
+    t.link(5,Some(3));
+    t.link(9,Some(0));
+    assert_eq!(t.total(),None);
+    t.link(9,Some(4));
+    t.link(5,Some(1));
+    assert_eq!(t.total(),Some(8));
+    assert_eq!(t.groups()[0].empty,1);
+    t.link(5, Some(0));
+    assert_eq!(t.groups()[1].status(),"conflict");
+    assert_eq!(t.total(),None);
+    let mut other = Topology::default();
+    other.add(&a);
+    other.link(5,None);
+    other.link(5,Some(0));
+    assert_eq!(other.groups()[0].status(),"incomplete");
+    assert_eq!(other.groups()[0].used,1);
+    other.link(99,Some(2));
+    assert!(other.invalid);
+    let mut over = Topology::default();
+    over.add(&a);
+    over.link(5,Some(5));
+    assert_eq!(over.groups()[0].status(),"conflict");
+    over.add(&a);
+    assert!(over.invalid);
 }

@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00042_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00042_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00043_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00043_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -146,3 +146,8 @@ arrays = re.findall(r"\[array\] index=\d+ handle=0x[0-9a-f]+ usage=3 max_bytes=(
 assert arrays and sum(int(a[0]) for a in arrays) >= int(os.getenv("RAM_MIB","256"))*1024**2
 assert sum(int(a[1]) for a in arrays) >= len(modules)
 assert all(a[2] != "reserved" for a in arrays)
+
+groups = re.findall(r"\[topology\] array=(0x[0-9a-f]+) slots=(\d+) occupied=(\d+) empty=(\d+) unknown_sizes=0 known_KiB=(\d+) status=ok",log)
+assert groups and all(int(s)==int(u)+int(e) for _,s,u,e,_ in groups)
+assert sum(int(g[4]) for g in groups)==int(os.getenv("RAM_MIB","256"))*1024
+assert f"[topology] system_KiB={sum(int(m[1]) for m in modules)}" in log

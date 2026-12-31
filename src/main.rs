@@ -293,19 +293,31 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             Err(reason) => log(Warn,"board",format_args!("{} unavailable ({})",label,reason)),
         }
     }
+    let mut topology = acpi::Topology::default();
     match acpi::arrays(t.smbios, info.map, info.stride, |index,a| {
+        topology.add(&a);
         log(Info,"array",format_args!("index={} handle={:#x} usage={} max_bytes={} slots={} correction={}",
             index,a.handle,a.usage,a.bytes,a.slots,a.correction));
     }) {
         Ok(n) => log(Info,"ram",format_args!("arrays={}",n)),
-        Err(e) => log(Warn,"ram",format_args!("Array scan stopped: {}",e)),
+        Err(e) => { topology.invalid = true; log(Warn,"ram",format_args!("Array scan stopped: {}",e)); },
     }
     let result = acpi::ram(t.smbios, info.map, info.stride, |index,d| {
-        log(Info,"ram",format_args!("slot={} KiB={:?} type={} MTs={:?}", index,d.kib,d.kind,d.speed));
+        topology.link(d.array,d.kib);
+        log(Info,"ram",format_args!("slot={} KiB={:?} type={} MTs={:?} array={:#x}", index,d.kib,d.kind,d.speed,d.array));
     });
+    if result.is_err() { topology.invalid = true; }
     match result {
         Ok(n) => log(Info,"ram",format_args!("devices={}",n)),
         Err(e) => log(Warn,"ram",format_args!("Skipped: {}",e)),
+    }
+    for g in topology.groups() {
+        log(Info,"topology",format_args!("array={:#x} slots={} occupied={} empty={} unknown_sizes={} known_KiB={} status={}",
+            g.handle,g.slots,g.used,g.empty,g.unknown,g.kib,g.status()));
+    }
+    match topology.total() {
+        Some(total) => log(Info,"topology",format_args!("system_KiB={}",total)),
+        None => log(Warn,"topology",format_args!("Total unavailable: inconsistent or incomplete records")),
     }
     match acpi::inspect(t.acpi.1, info.map, info.stride) {
         Ok(root) => { log(Info, "acpi", format_args!(
@@ -565,7 +577,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00042_READY\r\n");
+    serial(b"\r\nVEYRA_PART00043_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
