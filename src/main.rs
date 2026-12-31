@@ -293,6 +293,13 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             Err(reason) => log(Warn,"board",format_args!("{} unavailable ({})",label,reason)),
         }
     }
+    let result = acpi::ram(t.smbios, info.map, info.stride, |index,d| {
+        log(Info,"ram",format_args!("slot={} KiB={:?} type={} MTs={:?}", index,d.kib,d.kind,d.speed));
+    });
+    match result {
+        Ok(n) => log(Info,"ram",format_args!("devices={}",n)),
+        Err(e) => log(Warn,"ram",format_args!("Skipped: {}",e)),
+    }
     match acpi::inspect(t.acpi.1, info.map, info.stride) {
         Ok(root) => { log(Info, "acpi", format_args!(
             "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
@@ -551,7 +558,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00040_READY\r\n");
+    serial(b"\r\nVEYRA_PART00041_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

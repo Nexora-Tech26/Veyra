@@ -418,8 +418,8 @@ fn sm_field(record: u8, field: usize, limit: usize, get: impl Fn(usize)->u8, out
 #[derive(Clone, Copy)]
 pub enum Identity { System, BoardMaker, BoardModel, BoardVersion }
 
-pub unsafe fn smbios<'a>(identity: Identity, entry: (u8,u64), map: &[u8], stride: usize, out: &'a mut [u8;64])
-    -> Result<(u8,u8,&'a str), &'static str> {
+unsafe fn sm_range(entry: (u8,u64), map: &[u8], stride: usize)
+    -> Result<(u8,u8,u64,usize), &'static str> {
     let (kind, base) = entry;
     let available = extent(base,map,stride)?;
     if available < 7 { return Err("short entry"); }
@@ -430,6 +430,13 @@ pub unsafe fn smbios<'a>(identity: Identity, entry: (u8,u64), map: &[u8], stride
     for i in 0..len { buf[i] = read(base,i); }
     let (major,minor,addr,size) = sm_entry(kind,&buf[..len])?;
     let limit = extent(addr,map,stride)?.min(size).min(1024*1024);
+    Ok((major,minor,addr,limit))
+}
+
+pub unsafe fn smbios<'a>(identity: Identity, entry: (u8,u64), map: &[u8], stride: usize, out: &'a mut [u8;64])
+    -> Result<(u8,u8,&'a str), &'static str> {
+    let (major,minor,addr,limit) = sm_range(entry,map,stride)?;
+    let read = |addr: u64, i: usize| core::ptr::read_volatile((addr+i as u64) as *const u8);
     let (record, field) = match identity {
         Identity::System => (1,4),
         Identity::BoardMaker => (2,4),
@@ -469,4 +476,88 @@ fn baseboard_fields() {
     assert!(sm_field(2,7,b.len(),|i| b[i],&mut out).is_err());
     assert!(sm_field(2,4,b.len()-1,|i| b[i],&mut out).is_err());
     assert!(sm_field(2,4,16,|i| b[i],&mut out).is_err());
+}
+
+#[derive(Debug,PartialEq)]
+pub struct Dimm {
+    pub kib: Option<u64>,
+    pub kind: &'static str,
+    pub speed: Option<u32>,
+}
+
+fn dimm(b: &[u8]) -> Result<Dimm, &'static str> {
+    if b.len() < 21 { return Err("short Type 17"); }
+    let kind = match b[18] {
+        18 => "DDR", 19 => "DDR2", 24 => "DDR3", 26 => "DDR4",
+        27 => "LPDDR", 28 => "LPDDR2", 29 => "LPDDR3", 30 => "LPDDR4",
+        34 => "DDR5", 35 => "LPDDR5", 3 => "DRAM", 2 => "unknown", _ => "other",
+    };
+    let kib = match u16::from_le_bytes([b[12],b[13]]) {
+        0xffff => None,
+        0x7fff => {
+            let ext = b.get(28..32).ok_or("missing extended size")?;
+            Some((u32::from_le_bytes(ext.try_into().unwrap()) & 0x7fff_ffff) as u64 * 1024)
+        }
+        n if n & 0x8000 != 0 => Some((n & 0x7fff) as u64),
+        n => Some(n as u64 * 1024),
+    };
+    let speed = b.get(21..23).and_then(|v| match u16::from_le_bytes([v[0],v[1]]) {
+        0 => None,
+        0xffff => b.get(84..88).map(|v| u32::from_le_bytes(v.try_into().unwrap()) & 0x7fff_ffff).filter(|v| *v != 0),
+        n => Some(n as u32),
+    });
+    Ok(Dimm { kib, kind, speed })
+}
+
+fn devices(limit: usize, get: impl Fn(usize)->u8, mut emit: impl FnMut(usize,Dimm))
+    -> Result<usize,&'static str> {
+    let (mut p,mut count) = (0,0);
+    while p+4 <= limit {
+        let kind = get(p);
+        let len = get(p+1) as usize;
+        if len < 4 || p+len+2 > limit { return Err("device bounds"); }
+        let mut end = p+len;
+        while end+1 < limit && (get(end)!=0 || get(end+1)!=0) { end+=1; }
+        if end+1 >= limit { return Err("device strings"); }
+        if kind == 127 { break; }
+        if kind == 17 {
+            let mut buf = [0;88];
+            let n = len.min(buf.len());
+            for i in 0..n { buf[i]=get(p+i); }
+            emit(count,dimm(&buf[..n])?);
+            count+=1;
+        }
+        p=end+2;
+    }
+    Ok(count)
+}
+
+pub unsafe fn ram(entry: (u8,u64), map: &[u8], stride: usize, emit: impl FnMut(usize,Dimm))
+    -> Result<usize,&'static str> {
+    let (_,_,addr,limit) = sm_range(entry,map,stride)?;
+    devices(limit, |i| core::ptr::read_volatile((addr+i as u64) as *const u8),emit)
+}
+
+#[test]
+fn ram_devices() {
+    let mut b = [0u8;88];
+    b[0]=17; b[1]=88; b[18]=34;
+    b[12..14].copy_from_slice(&0x7fffu16.to_le_bytes());
+    assert!(dimm(&b[..23]).is_err());
+    b[28..32].copy_from_slice(&65536u32.to_le_bytes());
+    b[21..23].fill(255);
+    b[84..88].copy_from_slice(&70000u32.to_le_bytes());
+    assert_eq!(dimm(&b).unwrap(),Dimm{kib:Some(67108864),kind:"DDR5",speed:Some(70000)});
+    let mut data=b.to_vec();
+    data.extend([0,0]);
+    b[12..14].copy_from_slice(&0x8100u16.to_le_bytes());
+    data.extend(b); data.extend([0,0]);
+    let mut sizes=Vec::new();
+    assert_eq!(devices(data.len(),|i|data[i],|_,d|sizes.push(d.kib)),Ok(2));
+    assert_eq!(sizes,[Some(67108864),Some(256)]);
+    assert!(devices(data.len()-1,|i|data[i],|_,_|{}).is_err());
+    b[12..14].fill(255);
+    assert_eq!(dimm(&b).unwrap().kib,None);
+    b[12..14].fill(0);
+    assert_eq!(dimm(&b).unwrap().kib,Some(0));
 }

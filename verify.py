@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00040_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00040_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00041_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00041_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -136,3 +136,8 @@ for key, expected_value in [("manufacturer","VelixLab"), ("model","TestBoard"), 
     assert len(lines) == 1, lines
     if os.getenv("RAM_MIB") == "384":
         assert lines[0].endswith(f"{key}=[{expected_value}]"), lines
+
+modules = re.findall(r"\[ram\] slot=(\d+) KiB=Some\((\d+)\) type=(\w+) MTs=(\S+)",log)
+assert modules and sum(int(m[1]) for m in modules) == int(os.getenv("RAM_MIB","256"))*1024
+if os.getenv("RAM_MIB") == "384":
+    assert modules[0][3] == "Some(3200)", modules

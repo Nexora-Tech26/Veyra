@@ -24,17 +24,17 @@ objdump -h -p out/BOOTX64.EFI >out/layout.txt
 grep -q 'pei-x86-64' out/layout.txt
 grep -q 'EFI application' out/layout.txt
 for section in .text .data .rdata .reloc; do grep -Fq "$section " out/layout.txt; done
-img=out/Veyra-Part00040-AMD64.img
+img=out/Veyra-Part00041-AMD64.img
 rm -f "$img"
 truncate -s 16M "$img"
 mformat -N 8 -i "$img" ::
 mmd -i "$img" ::EFI ::EFI/BOOT
 mcopy -i "$img" out/BOOTX64.EFI ::EFI/BOOT/
-iso=out/Veyra-Part00040-AMD64.iso
+iso=out/Veyra-Part00041-AMD64.iso
 rm -f "$iso"
 touch -d "@$SOURCE_DATE_EPOCH" "$img" out/BOOTX64.EFI
 xorriso -as mkisofs --modification-date=2026010100000000 --set_all_file_dates 2026010100000000 -V VEYRA -o "$iso" -e boot.img -no-emul-boot -graft-points "boot.img=$img" "EFI/BOOT/BOOTX64.EFI=out/BOOTX64.EFI"
-(cd out && sha256sum Veyra-Part00040-AMD64.iso > SHA256SUMS)
+(cd out && sha256sum Veyra-Part00041-AMD64.iso > SHA256SUMS)
 # Verify the published ISO, not only the staging files.
 (
     cd out
@@ -63,7 +63,7 @@ exec 3<>out/monitor
 rm out/monitor
 board_args=()
 if [[ "${RAM_MIB:-256}" == 384 ]]; then
-    board_args=(-smbios type=2,manufacturer=VelixLab,product=TestBoard,version=RevB)
+    board_args=(-smbios type=2,manufacturer=VelixLab,product=TestBoard,version=RevB -smbios type=17,speed=3200)
 fi
 qemu-system-x86_64 "${board_args[@]}" -machine q35 -smp "${VCPUS:-1}" -accel tcg -m "${RAM_MIB:-256}" -display none -nic none -vga std -monitor stdio -no-reboot \
  -drive if=pflash,format=raw,readonly=on,file="$fw/OVMF_CODE_4M.fd" \
