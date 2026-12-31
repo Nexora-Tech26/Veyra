@@ -1,4 +1,4 @@
-//! Internal handoff between the UEFI entry point and the kernel in one image.
+//! Versioned loader handoff and memory map validation.
 pub const CAPACITY: usize = 128 * 1024;
 pub const VERSION: u32 = 2;
 pub const EXIT_LIMIT: u32 = 3;
@@ -151,6 +151,91 @@ pub struct BootInfo<'a, F> {
     pub map: &'a [u8],
     pub stride: usize,
     pub descriptor_version: u32,
+}
+
+// Wire ABI v1. The bytes are independent of Rust padding, pointer width,
+// and enum layout. This first version describes the map; the map slice,
+// firmware snapshot and optional screen are still passed in-process.
+pub const HANDOFF_ABI: u16 = 1;
+pub const HANDOFF_SIZE: usize = 48;
+const HANDOFF_MAGIC: &[u8; 8] = b"VELIXHOF";
+const EXITED_BOOT_SERVICES: u32 = 1;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Handoff {
+    map_bytes: u32,
+    stride: u32,
+    descriptor_version: u32,
+    checksum: u32,
+    uefi_revision: u32,
+    exit_attempt: u32,
+}
+
+impl Handoff {
+    fn check(&self) -> Result<(), Error> {
+        if self.uefi_revision >> 16 < 2 || !(1..=EXIT_LIMIT).contains(&self.exit_attempt) {
+            return Err(Error::Protocol);
+        }
+        map_layout(self.map_bytes as usize, self.stride as usize, self.descriptor_version)
+    }
+
+    fn decode(wire: &[u8]) -> Result<Self, Error> {
+        if wire.len() != HANDOFF_SIZE { return Err(Error::Layout); }
+        let u16_at = |p| u16::from_le_bytes(wire[p..p+2].try_into().unwrap());
+        let u32_at = |p| u32::from_le_bytes(wire[p..p+4].try_into().unwrap());
+        if &wire[..8] != HANDOFF_MAGIC || u16_at(8) != HANDOFF_ABI
+            || u16_at(10) as usize != HANDOFF_SIZE || u32_at(12) != EXITED_BOOT_SERVICES
+            || u32_at(40) != VERSION || u32_at(44) != 0 {
+            return Err(Error::Protocol);
+        }
+        let h = Self {
+            map_bytes: u32_at(16), stride: u32_at(20), descriptor_version: u32_at(24),
+            checksum: u32_at(28), uefi_revision: u32_at(32), exit_attempt: u32_at(36),
+        };
+        h.check()?;
+        Ok(h)
+    }
+
+    fn encode(&self) -> Result<[u8; HANDOFF_SIZE], Error> {
+        self.check()?;
+        let mut wire = [0; HANDOFF_SIZE];
+        wire[..8].copy_from_slice(HANDOFF_MAGIC);
+        wire[8..10].copy_from_slice(&HANDOFF_ABI.to_le_bytes());
+        wire[10..12].copy_from_slice(&(HANDOFF_SIZE as u16).to_le_bytes());
+        for (i,word) in [EXITED_BOOT_SERVICES,self.map_bytes,self.stride,self.descriptor_version,
+            self.checksum,self.uefi_revision,self.exit_attempt,VERSION,0].into_iter().enumerate() {
+            let at = 12+i*4;
+            wire[at..at+4].copy_from_slice(&word.to_le_bytes());
+        }
+        Ok(wire)
+    }
+}
+
+// Call only after a successful ExitBootServices. No EFI pointers are encoded.
+pub fn encode_handoff(size: usize, stride: usize, descriptor_version: u32,
+    checksum: u32, uefi_revision: u32, exit_attempt: u32) -> Result<[u8;HANDOFF_SIZE], Error> {
+    Handoff {
+        map_bytes: u32::try_from(size).map_err(|_| Error::Layout)?,
+        stride: u32::try_from(stride).map_err(|_| Error::Layout)?,
+        descriptor_version, checksum, uefi_revision, exit_attempt,
+    }.encode()
+}
+
+impl<'a,F> BootInfo<'a,F> {
+    // Decode and validate the metadata and the actual supplied bytes before
+    // constructing the kernel-side native view. The complete descriptor
+    // ranges/overlap are independently validated by validate() later.
+    pub fn from_wire(wire: &[u8], map: &'a [u8], firmware: Firmware, framebuffer: Option<F>)
+        -> Result<Self, Error> {
+        let h = Handoff::decode(wire)?;
+        if h.map_bytes as usize != map.len() { return Err(Error::Layout); }
+        if map_checksum(map) != h.checksum { return Err(Error::Integrity); }
+        Ok(Self {
+            version: VERSION, firmware, uefi_revision: h.uefi_revision,
+            exit_attempt: h.exit_attempt, checksum: h.checksum, framebuffer, map,
+            stride: h.stride as usize, descriptor_version: h.descriptor_version,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -328,6 +413,47 @@ mod tests {
         d[24..32].copy_from_slice(&pages.to_le_bytes());
         d
     }
+    #[test]
+    fn wire_layout_and_roundtrip() {
+        let map = entry(7, 0x100000, 2);
+        let wire = encode_handoff(map.len(),48,1,map_checksum(&map),0x20046,2).unwrap();
+        assert_eq!(&wire[..16], b"VELIXHOF\x01\x00\x30\x00\x01\x00\x00\x00");
+        assert_eq!(&wire[16..28], &[48,0,0,0,48,0,0,0,1,0,0,0]);
+        assert_eq!(&wire[32..48], &[0x46,0,2,0,2,0,0,0,2,0,0,0,0,0,0,0]);
+        let boot = BootInfo::from_wire(&wire,&map,Firmware::capture(0,0,|_|0),None::<()>).unwrap();
+        assert_eq!(boot.exit_attempt,2);
+        assert_eq!(boot.validate().unwrap().free_pages,2);
+    }
+
+    #[test]
+    fn wire_rejects_bad_metadata_and_buffers() {
+        let map = entry(7,0x100000,1);
+        let wire = encode_handoff(map.len(),48,1,map_checksum(&map),0x20046,1).unwrap();
+        let decode = |bytes: &[u8], data: &[u8]| {
+            BootInfo::from_wire(bytes,data,Firmware::capture(0,0,|_|0),None::<()>).err()
+        };
+        for len in 0..HANDOFF_SIZE { assert_eq!(decode(&wire[..len],&map),Some(Error::Layout)); }
+        let mut extra = wire.to_vec();
+        extra.push(0);
+        assert_eq!(decode(&extra,&map),Some(Error::Layout));
+        for offset in [0,8,10,12,24,32+2,36,40,44] {
+            let mut bad = wire;
+            bad[offset] ^= if offset == 32+2 { 2 } else { 1 };
+            assert_eq!(decode(&bad,&map),Some(Error::Protocol),"offset {}",offset);
+        }
+        for offset in [16,20] {
+            let mut bad = wire;
+            bad[offset] ^= 1;
+            assert_eq!(decode(&bad,&map),Some(Error::Layout),"offset {}",offset);
+        }
+        assert_eq!(decode(&wire,&map[..40]),Some(Error::Layout));
+        let mut changed = map;
+        changed[0] ^= 1;
+        assert_eq!(decode(&wire,&changed),Some(Error::Integrity));
+        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1),Err(Error::Layout));
+        assert_eq!(encode_handoff(48,48,1,0,0x20046,0),Err(Error::Protocol));
+    }
+
     #[test]
     fn unsorted_adjacent_and_reserved() {
         let data = [entry(7, 8192, 4), entry(0, 0, 2)].concat();

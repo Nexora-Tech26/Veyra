@@ -161,17 +161,17 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             log(Info,"handoff",format_args!("map_preflight=ok entries={} attempt={} checksum={:#010x}",size/stride,attempt,checksum));
             // Firmware will never write BUFFER again after successful exit.
             let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(), size);
-            kernel(boot::BootInfo {
-                version: boot::VERSION,
-                firmware,
-                uefi_revision: revision,
-                exit_attempt: attempt,
-                checksum,
-                map: bytes,
-                stride,
-                descriptor_version: version,
-                framebuffer: DISPLAY,
-            });
+            let mut wire = match boot::encode_handoff(size,stride,version,checksum,revision,attempt) {
+                Ok(wire) => wire,
+                Err(e) => {
+                    log(Error,"handoff",format_args!("Cannot encode ABI: {:?}",e));
+                    serial(b"VEYRA_BOOT_ERROR HANDOFF_ENCODE\r\n");
+                    stop()
+                }
+            };
+            // Negative CI image only: corrupt ABI version after successful exit.
+            if cfg!(feature = "test-handoff") { wire[8] ^= 1; }
+            kernel(wire,bytes,firmware,DISPLAY);
         }
         log(
             Warn,
@@ -190,12 +190,24 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     stop()
 }
 
-unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
+unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE], bytes: &'static [u8],
+    firmware: boot::Firmware, framebuffer: Option<screen::Screen>) -> ! {
     // Start measuring immediately on entry to the kernel, following ExitBootServices.
     let has_tsc = core::arch::x86_64::__cpuid(1).edx & (1 << 4) != 0;
     let sample = || has_tsc.then(ticks);
     let mut progress = init::Progress::new(sample());
     fault::install();
+    let info = match boot::BootInfo::from_wire(&wire,bytes,firmware,framebuffer) {
+        Ok(info) => info,
+        Err(e) => {
+            log(Error,"handoff",format_args!("Rejected ABI: {:?}",e));
+            if let Some(s) = framebuffer { s.error("HANDOFF ABI ERROR"); }
+            serial(b"VEYRA_BOOT_ERROR HANDOFF_ABI\r\n");
+            stop()
+        }
+    };
+    log(Info,"handoff",format_args!("abi={} header_bytes={} map_bytes={} stride={} descriptor_version={} checksum={:#010x} exit_attempt={} verified",
+        boot::HANDOFF_ABI,boot::HANDOFF_SIZE,info.map.len(),info.stride,info.descriptor_version,info.checksum,info.exit_attempt));
     if let Some(s) = info.framebuffer { s.draw_progress(0,"Starting kernel"); }
     log(Info,"progress",format_args!("completed=0/7 stage=Start"));
     let advance = |progress: &mut init::Progress, stage: Stage, label: &str| {
@@ -646,7 +658,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         master == 255 && slave == 255));
     log(Info,"startup",format_args!("milestone=2 status={} stages={}/7 memory={} mappings={}/2 pic_masked={} display={} exit_attempt={} free_pages={}",
         report.status(),report.completed,report.memory_ok,report.mapped,report.pic_masked,report.display,report.exit_attempt,report.free_pages));
-    serial(b"\r\nVEYRA_PART00050_READY\r\n");
+    serial(b"\r\nVEYRA_PART00051_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
