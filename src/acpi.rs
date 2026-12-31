@@ -315,3 +315,55 @@ fn legacy_extended_and_reduced_power() {
     let p = power(b.len(), |i| b[i]).unwrap();
     assert_eq!(p.controls.map(|r| r.address), [12,13]);
 }
+
+#[derive(Debug)]
+pub struct Hpet {
+    pub base: u64,
+    pub number: u8,
+    pub timers: u8,
+    pub bits: u8,
+    pub vendor: u16,
+    pub legacy: bool,
+    pub min_tick: u16,
+}
+
+fn timer(len: usize, get: impl Fn(usize) -> u8) -> Result<Hpet, &'static str> {
+    if len < 56 { return Err("short HPET"); }
+    let id = u32::from_le_bytes(core::array::from_fn(|i| get(36+i)));
+    if get(40) != 0 || get(42) != 0 { return Err("unsupported HPET address space or offset"); }
+    let base = u64::from_le_bytes(core::array::from_fn(|i| get(44+i)));
+    if base == 0 || base & 1023 != 0 { return Err("invalid HPET base"); }
+    Ok(Hpet {
+        base, number: get(52), timers: ((id >> 8) & 31) as u8 + 1,
+        bits: if id & (1 << 13) != 0 { 64 } else { 32 },
+        vendor: (id >> 16) as u16, legacy: id & (1 << 15) != 0,
+        min_tick: u16::from_le_bytes([get(53), get(54)]),
+    })
+}
+
+// Only the ACPI description is read. The MMIO base is not dereferenced.
+pub unsafe fn hpet(addr: u64, map: &[u8], stride: usize) -> Result<Hpet, &'static str> {
+    let get = |i: usize| core::ptr::read_volatile((addr + i as u64) as *const u8);
+    let (tag, len) = header(extent(addr, map, stride)?, get)?;
+    if tag != *b"HPET" { return Err("signature"); }
+    timer(len, get)
+}
+
+#[test]
+fn hpet_fields_and_bounds() {
+    assert!(timer(55, |_| panic!()).is_err());
+    let mut b = [0u8; 56];
+    assert!(timer(56, |i| b[i]).is_err());
+    b[44..52].copy_from_slice(&0x1_fed00000u64.to_le_bytes());
+    assert_eq!(timer(56, |i| b[i]).unwrap().bits, 32);
+    b[36..40].copy_from_slice(&0x8086_a201u32.to_le_bytes());
+    b[52..55].copy_from_slice(&[2, 1, 2]);
+    let h = timer(56, |i| b[i]).unwrap();
+    assert_eq!((h.base, h.number, h.timers, h.bits), (0x1_fed00000, 2, 3, 64));
+    assert_eq!((h.vendor, h.legacy, h.min_tick), (0x8086, true, 513));
+    for field in [40, 42, 44] {
+        b[field] = 1;
+        assert!(timer(56, |i| b[i]).is_err());
+        b[field] = 0;
+    }
+}

@@ -285,12 +285,24 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             root.revision, root.rsdt, root.xsdt));
             let mut found = false;
             let mut power_found = false;
+            let mut timer_found = false;
             for (name, addr, width) in [("XSDT", root.xsdt, 8), ("RSDT", root.rsdt as u64, 4)] {
                 if addr == 0 { continue; }
                 match acpi::scan(addr, width, info.map, info.stride) {
                     Ok(tables) => { log(Info, "acpi", format_args!(
                         "{} entries={} rejected={} MADT={:#x} FADT={:#x} HPET={:#x}",
                         name, tables.count, tables.rejected, tables.madt, tables.fadt, tables.hpet));
+                        if !timer_found && tables.hpet != 0 {
+                            match acpi::hpet(tables.hpet, info.map, info.stride) {
+                                Ok(h) => {
+                                    timer_found = true;
+                                    log(Info, "hpet", format_args!(
+                                        "base={:#x} timers={} bits={} number={} vendor={:#x} legacy={} min_tick={}",
+                                        h.base, h.timers, h.bits, h.number, h.vendor, h.legacy, h.min_tick));
+                                }
+                                Err(e) => log(Warn, "hpet", format_args!("Skipped: {}", e)),
+                            }
+                        }
                         if !power_found && tables.fadt != 0 {
                             match acpi::fadt(tables.fadt, info.map, info.stride) {
                                 Ok(p) => {
@@ -525,7 +537,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00037_READY\r\n");
+    serial(b"\r\nVEYRA_PART00038_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
