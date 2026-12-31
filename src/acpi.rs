@@ -367,3 +367,84 @@ fn hpet_fields_and_bounds() {
         b[field] = 0;
     }
 }
+
+fn sm_entry(kind: u8, b: &[u8]) -> Result<(u8,u8,u64,usize), &'static str> {
+    let (major, minor, addr, size) = match kind {
+        3 if b.len() >= 24 && &b[..5] == b"_SM3_" && b[6] as usize == b.len() =>
+            (b[7], b[8], u64::from_le_bytes(b[16..24].try_into().unwrap()),
+             u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize),
+        2 if b.len() >= 31 && &b[..4] == b"_SM_" && b[5] as usize == b.len()
+            && &b[16..21] == b"_DMI_" && checksum(&b[16..31]) =>
+            (b[6], b[7], u32::from_le_bytes(b[24..28].try_into().unwrap()) as u64,
+             u16::from_le_bytes(b[22..24].try_into().unwrap()) as usize),
+        _ => return Err("invalid entry"),
+    };
+    if !checksum(b) || major < kind || addr == 0 || size < 6 { return Err("invalid metadata"); }
+    Ok((major, minor, addr, size))
+}
+
+fn manufacturer(limit: usize, get: impl Fn(usize)->u8, out: &mut [u8;64]) -> Result<usize,&'static str> {
+    let mut p = 0;
+    while p + 4 <= limit {
+        let kind = get(p);
+        let len = get(p+1) as usize;
+        if len < 4 || p + len + 2 > limit { return Err("record bounds"); }
+        if kind == 127 { break; }
+        let start = p + len;
+        let mut end = start;
+        while end+1 < limit && (get(end) != 0 || get(end+1) != 0) { end += 1; }
+        if end+1 >= limit { return Err("unterminated strings"); }
+        if kind == 1 {
+            if len < 8 { return Err("short system record"); }
+            let target = get(p+4) as usize;
+            if target == 0 { return Err("unspecified manufacturer"); }
+            let (mut index, mut n) = (1,0);
+            for i in start..end {
+                let c = get(i);
+                if c == 0 { index += 1; }
+                else if index == target && n < out.len() {
+                    out[n] = if (32..=126).contains(&c) { c } else { b'?' };
+                    n += 1;
+                }
+            }
+            return if n > 0 { Ok(n) } else { Err("missing string") };
+        }
+        p = end+2;
+    }
+    Err("no system record")
+}
+
+// Only follow bounded pointers in the inherited firmware memory map.
+pub unsafe fn smbios<'a>(entry: (u8,u64), map: &[u8], stride: usize, out: &'a mut [u8;64])
+    -> Result<(u8,u8,&'a str), &'static str> {
+    let (kind, base) = entry;
+    let available = extent(base,map,stride)?;
+    if available < 7 { return Err("short entry"); }
+    let read = |addr: u64, i: usize| core::ptr::read_volatile((addr+i as u64) as *const u8);
+    let len = read(base, if kind == 3 {6} else {5}) as usize;
+    let mut buf = [0; 64];
+    if len > available.min(buf.len()) { return Err("entry bounds"); }
+    for i in 0..len { buf[i] = read(base,i); }
+    let (major,minor,addr,size) = sm_entry(kind,&buf[..len])?;
+    let limit = extent(addr,map,stride)?.min(size).min(1024*1024);
+    let n = manufacturer(limit, |i| read(addr,i), out)?;
+    Ok((major,minor,core::str::from_utf8(&out[..n]).unwrap()))
+}
+
+#[test]
+fn smbios_records() {
+    let data = b"\x00\x04\0\0\0\0\x01\x08\0\0\x02\0\0\0first\0Test\nPC\0\0";
+    let mut out = [0;64];
+    for n in 0..data.len() {
+        assert!(manufacturer(n, |i| data[..n][i], &mut out).is_err());
+    }
+    let n = manufacturer(data.len(), |i| data[i], &mut out).unwrap();
+    assert_eq!(&out[..n], b"Test?PC");
+    let mut b = [0u8;24];
+    b[..5].copy_from_slice(b"_SM3_");
+    b[6]=24; b[7]=3; b[12]=64; b[18]=1;
+    b[5]=b.iter().fold(0u8, |a,x| a.wrapping_sub(*x));
+    assert_eq!(sm_entry(3,&b),Ok((3,0,65536,64)));
+    b[8]^=1;
+    assert!(sm_entry(3,&b).is_err());
+}

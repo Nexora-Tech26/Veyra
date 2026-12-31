@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00038_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00038_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00039_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00039_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -128,3 +128,5 @@ if power[0][1] == "true":
 hpet = re.findall(r"\[hpet\] base=(0x[0-9a-f]+) timers=(\d+) bits=(32|64) number=\d+ vendor=0x[0-9a-f]+ legacy=(?:true|false) min_tick=\d+", log)
 assert len(hpet) == 1, hpet
 assert int(hpet[0][0], 16) == 0xfed00000 and 3 <= int(hpet[0][1]) <= 32
+
+assert re.search(r"\[smbios\] version=[23]\.\d+ manufacturer=\[QEMU\]", log), log[-3500:]

@@ -279,6 +279,11 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "tables", format_args!("scanned={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
         fw.tables.min(4096), t.acpi.0, t.acpi.1, t.smbios.0, t.smbios.1));
     if fw.tables > 4096 { log(Warn, "tables", format_args!("Directory scan capped at 4096")); }
+    let mut maker = [0;64];
+    match acpi::smbios(t.smbios, info.map, info.stride, &mut maker) {
+        Ok((major,minor,name)) => log(Info,"smbios",format_args!("version={}.{} manufacturer=[{}]", major,minor,name)),
+        Err(e) => log(Warn,"smbios",format_args!("Skipped: {}",e)),
+    }
     match acpi::inspect(t.acpi.1, info.map, info.stride) {
         Ok(root) => { log(Info, "acpi", format_args!(
             "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
@@ -537,7 +542,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00038_READY\r\n");
+    serial(b"\r\nVEYRA_PART00039_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
