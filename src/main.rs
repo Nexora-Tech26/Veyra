@@ -293,6 +293,13 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
             Err(reason) => log(Warn,"board",format_args!("{} unavailable ({})",label,reason)),
         }
     }
+    match acpi::arrays(t.smbios, info.map, info.stride, |index,a| {
+        log(Info,"array",format_args!("index={} handle={:#x} usage={} max_bytes={} slots={} correction={}",
+            index,a.handle,a.usage,a.bytes,a.slots,a.correction));
+    }) {
+        Ok(n) => log(Info,"ram",format_args!("arrays={}",n)),
+        Err(e) => log(Warn,"ram",format_args!("Array scan stopped: {}",e)),
+    }
     let result = acpi::ram(t.smbios, info.map, info.stride, |index,d| {
         log(Info,"ram",format_args!("slot={} KiB={:?} type={} MTs={:?}", index,d.kib,d.kind,d.speed));
     });
@@ -558,7 +565,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00041_READY\r\n");
+    serial(b"\r\nVEYRA_PART00042_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

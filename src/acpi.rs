@@ -509,7 +509,8 @@ fn dimm(b: &[u8]) -> Result<Dimm, &'static str> {
     Ok(Dimm { kib, kind, speed })
 }
 
-fn devices(limit: usize, get: impl Fn(usize)->u8, mut emit: impl FnMut(usize,Dimm))
+fn memory_records<T>(kind_id: u8, decode: fn(&[u8])->Result<T,&'static str>,
+    limit: usize, get: impl Fn(usize)->u8, mut emit: impl FnMut(usize,T))
     -> Result<usize,&'static str> {
     let (mut p,mut count) = (0,0);
     while p+4 <= limit {
@@ -520,16 +521,21 @@ fn devices(limit: usize, get: impl Fn(usize)->u8, mut emit: impl FnMut(usize,Dim
         while end+1 < limit && (get(end)!=0 || get(end+1)!=0) { end+=1; }
         if end+1 >= limit { return Err("device strings"); }
         if kind == 127 { break; }
-        if kind == 17 {
+        if kind == kind_id {
             let mut buf = [0;88];
             let n = len.min(buf.len());
             for i in 0..n { buf[i]=get(p+i); }
-            emit(count,dimm(&buf[..n])?);
+            emit(count,decode(&buf[..n])?);
             count+=1;
         }
         p=end+2;
     }
     Ok(count)
+}
+
+fn devices(limit: usize, get: impl Fn(usize)->u8, emit: impl FnMut(usize,Dimm))
+    -> Result<usize,&'static str> {
+    memory_records(17,dimm,limit,get,emit)
 }
 
 pub unsafe fn ram(entry: (u8,u64), map: &[u8], stride: usize, emit: impl FnMut(usize,Dimm))
@@ -560,4 +566,61 @@ fn ram_devices() {
     assert_eq!(dimm(&b).unwrap().kib,None);
     b[12..14].fill(0);
     assert_eq!(dimm(&b).unwrap().kib,Some(0));
+}
+
+#[derive(Debug,PartialEq)]
+pub struct MemoryArray {
+    pub handle: u16,
+    pub usage: u8,
+    pub bytes: u64,
+    pub slots: u16,
+    pub correction: &'static str,
+}
+
+fn memory_array(b: &[u8]) -> Result<MemoryArray,&'static str> {
+    if b.len() < 15 { return Err("short Type 16"); }
+    let kib = u32::from_le_bytes(b[7..11].try_into().unwrap());
+    let bytes = if kib == 0x8000_0000 {
+        let extended = b.get(15..23).ok_or("missing extended array capacity")?;
+        u64::from_le_bytes(extended.try_into().unwrap())
+    } else { u64::from(kib) * 1024 };
+    let correction = match b[6] {
+        1 => "other", 2 => "unknown", 3 => "none", 4 => "parity",
+        5 => "single-bit-ECC", 6 => "multi-bit-ECC", 7 => "CRC", _ => "reserved",
+    };
+    Ok(MemoryArray {
+        handle: u16::from_le_bytes([b[2],b[3]]), usage: b[5], bytes,
+        slots: u16::from_le_bytes([b[13],b[14]]), correction,
+    })
+}
+
+pub unsafe fn arrays(entry: (u8,u64), map: &[u8], stride: usize, emit: impl FnMut(usize,MemoryArray))
+    -> Result<usize,&'static str> {
+    let (_,_,addr,limit) = sm_range(entry,map,stride)?;
+    memory_records(16,memory_array,limit,|i| core::ptr::read_volatile((addr+i as u64) as *const u8),emit)
+}
+
+#[test]
+fn memory_array_limits() {
+    let mut b = [0u8;23];
+    b[0]=16; b[1]=23; b[5]=3; b[6]=5; b[13]=4;
+    b[7..11].copy_from_slice(&0x4000000u32.to_le_bytes());
+    assert!(memory_array(&b[..14]).is_err());
+    let a = memory_array(&b[..15]).unwrap();
+    assert_eq!((a.bytes,a.slots,a.correction),(64u64<<30,4,"single-bit-ECC"));
+    b[7..11].copy_from_slice(&0x80000000u32.to_le_bytes());
+    assert!(memory_array(&b[..22]).is_err());
+    b[15..23].copy_from_slice(&(4u64<<40).to_le_bytes());
+    b[6]=6;
+    let a = memory_array(&b).unwrap();
+    assert_eq!((a.bytes,a.correction),(4u64<<40,"multi-bit-ECC"));
+    let mut data = vec![17,4,0,0,0,0];
+    for mode in [2,3] {
+        b[6]=mode;
+        data.extend(b);
+        data.extend([0,0]);
+    }
+    let mut modes=Vec::new();
+    assert_eq!(memory_records(16,memory_array,data.len(),|i| data[i],|_,a|modes.push(a.correction)),Ok(2));
+    assert_eq!(modes,["unknown","none"]);
 }
