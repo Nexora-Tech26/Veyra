@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00047_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00047_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00048_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00048_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -184,3 +184,10 @@ assert all(r[2]==expected_ns(r[1]) for r in stages)
 assert log.index("Framebuffer ready") < log.index("[boot-time] stage=") < log.index("[boot-time] total_ticks=") < log.index("[init] stages=")
 footer = im.crop((x+154*s,y+176*s,x+288*s,y+183*s))
 assert list(footer.getdata()).count((167,186,212)) > 20*s*s
+
+# Progress is driven by the same state machine as timing; no skipped stages.
+progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
+assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00048_READY")
+assert im.getpixel((x,y+172*s)) == (87,230,191)
+assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)

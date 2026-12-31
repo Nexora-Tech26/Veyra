@@ -27,6 +27,8 @@ impl Progress {
         Ok(())
     }
 
+    pub fn completed(&self) -> usize { self.next }
+
     pub fn complete(&self) -> bool {
         self.next == ORDER.len()
     }
@@ -57,6 +59,7 @@ pub fn ticks_to_ns(ticks: u64, hz: u64) -> Option<u64> {
 fn rejects_skipped_repeated_and_late_stages() {
     let mut p = Progress::new(Some(10));
     for (i,stage) in ORDER.into_iter().enumerate() {
+        assert_eq!(p.completed(),i);
         assert!(!p.complete());
         assert_eq!(p.timing(),None);
         for other in ORDER {
@@ -67,6 +70,7 @@ fn rejects_skipped_repeated_and_late_stages() {
         p.advance(stage,Some(15 + i as u64 * 2)).unwrap();
     }
     assert!(p.complete());
+    assert_eq!(p.completed(),ORDER.len());
     for stage in ORDER {
         assert_eq!(p.advance(stage,Some(0)), Err((None, stage)));
     }

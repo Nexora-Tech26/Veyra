@@ -248,6 +248,35 @@ impl Screen {
         }
         .write_fmt(args);
     }
+    // Updates only the panel after the initial clear. Progress is a stage count,
+    // not an estimated time. Display (stage 7) is rendered on the dashboard.
+    pub fn draw_progress(self, completed: usize, label: &str) {
+        let s = (self.w / 320).min(self.h / 200).min(4);
+        let x = (self.w - 288 * s) / 2;
+        let y = (self.h - 96 * s) / 2;
+        if completed == 0 { self.rect(0,0,self.w,self.h,0x0b1322); }
+        self.rect(x,y,288*s,96*s,0x17263b);
+        self.line(x+12*s,y+12*s,2*s,WHITE,format_args!("Veyra"));
+        self.line(x+12*s,y+35*s,s,DIM,format_args!("Initializing Velix"));
+        self.line(x+12*s,y+52*s,s,WHITE,format_args!("{}",label));
+        self.line(x+246*s,y+52*s,s,MINT,format_args!("{}/7",completed.min(7)));
+        self.stage_bar(x+12*s,y+70*s,264*s,8*s,completed);
+    }
+
+    fn stage_bar(self, x: usize, y: usize, w: usize, h: usize, completed: usize) {
+        self.rect(x,y,w,h,0x263e62);
+        self.rect(x,y,w * completed.min(7) / 7,h,MINT);
+    }
+
+    pub fn finish_progress(self, completed: usize) {
+        let s = (self.w / 320).min(self.h / 200).min(4);
+        let x = (self.w - 288 * s) / 2;
+        let y = (self.h - 184 * s) / 2;
+        self.stage_bar(x,y+172*s,288*s,2*s,completed);
+        self.rect(x,y+176*s,146*s,7*s,0x0b1322);
+        self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot complete {}/7",completed.min(7)));
+    }
+
     pub fn draw(self, hw: &Hardware) {
         let s = (self.w / 320).min(self.h / 200).min(4);
         let x = (self.w - 288 * s) / 2;
@@ -255,7 +284,7 @@ impl Screen {
         self.rect(0,0,self.w,self.h,0x0b1322);
         self.rect(x,y,288*s,32*s,0x17263b);
         self.line(x+8*s,y+5*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+8*s,y+22*s,s,DIM,format_args!("Velix / 00047 / AMD64"));
+        self.line(x+8*s,y+22*s,s,DIM,format_args!("Velix / 00048 / AMD64"));
         self.rect(x+180*s,y+5*s,100*s,22*s,0x263e62);
         self.line(x+185*s,y+13*s,s,WHITE,format_args!("HARDWARE REPORT"));
         let cell = |col:usize,row:usize,title:&str,value:fmt::Arguments| {
@@ -285,7 +314,7 @@ impl Screen {
         cell(1,2,"BOARD MODEL",format_args!("{}",hw.board.value()));
         cell(0,3,"BIOS VERSION",format_args!("{}",hw.bios.value()));
         cell(1,3,"BIOS RELEASE",format_args!("{}",hw.date.value()));
-        self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot test complete"));
+        self.line(x+8*s,y+176*s,s,MINT,format_args!("Checking display..."));
         self.line(x+154*s,y+176*s,s,DIM,format_args!("Measuring init..."));
     }
 
@@ -322,7 +351,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00047"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00048"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
@@ -593,6 +622,21 @@ mod tests {
             .chunks_exact(323)
             .all(|row| row[320..] == [0; 3]));
         assert_eq!(v[323 * 200], 0);
+    }
+
+    #[test]
+    fn progress_bar_tracks_completed_stages() {
+        let mut v = vec![0xdeadbeef_u32; 323 * 200 + 1];
+        let s = unsafe { Screen::from_mode(v.as_mut_ptr() as usize, 323 * 200 * 4, &mode(1)) }.unwrap();
+        for n in 0..=7 {
+            s.draw_progress(n,"Stage");
+            let strip = &v[122*323+28..122*323+292];
+            let filled = 264*n/7;
+            assert!(strip[..filled].iter().all(|&p| p == MINT));
+            assert!(strip[filled..].iter().all(|&p| p == 0x263e62));
+        }
+        assert!(v[..323*200].chunks_exact(323).all(|row| row[320..] == [0xdeadbeef;3]));
+        assert_eq!(v[323*200],0xdeadbeef);
     }
 
     #[test]
