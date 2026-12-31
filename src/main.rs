@@ -279,9 +279,12 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
     log(Info, "tables", format_args!("scanned={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
         fw.tables.min(4096), t.acpi.0, t.acpi.1, t.smbios.0, t.smbios.1));
     if fw.tables > 4096 { log(Warn, "tables", format_args!("Directory scan capped at 4096")); }
+    let mut hw = screen::Hardware::default();
     match acpi::bios(t.smbios, info.map, info.stride) {
         Ok(b) => {
             use acpi::Bios;
+            hw.bios.set(Bios::label(&b.version));
+            hw.date.set(Bios::label(&b.date));
             log(Info,"bios",format_args!("vendor=[{}] version=[{}] date=[{}]",
                 Bios::label(&b.vendor), Bios::label(&b.version), Bios::label(&b.date)));
             log(Info,"bios",format_args!("pci={:?} acpi={:?} uefi={:?}",b.pci,b.acpi,b.uefi));
@@ -298,11 +301,23 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
                            ("model", Identity::BoardModel),
                            ("version", Identity::BoardVersion)] {
         match acpi::smbios(field, t.smbios, info.map, info.stride, &mut maker) {
-            Ok((_,_,name)) => log(Info,"board",format_args!("{}=[{}]",label,name)),
+            Ok((_,_,name)) => {
+                match label {
+                    "manufacturer" => hw.maker.set(name),
+                    "model" => hw.board.set(name),
+                    _ => {}
+                }
+                log(Info,"board",format_args!("{}=[{}]",label,name));
+            },
             Err(reason) => log(Warn,"board",format_args!("{} unavailable ({})",label,reason)),
         }
     }
     match acpi::processors(t.smbios, info.map, info.stride, |i,m,v,c| {
+        if i == 0 {
+            hw.cpu.set(if v.is_empty() { m } else { v });
+            hw.cores = c.cores;
+            hw.threads = c.threads;
+        }
         log(Info,"processor",format_args!("index={} maker=[{}] model=[{}] cores={:?} threads={:?} MHz={:?} max_MHz={:?}",
             i,m,v,c.cores,c.threads,c.current,c.maximum));
     }) {
@@ -319,6 +334,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         Err(e) => { topology.invalid = true; log(Warn,"ram",format_args!("Array scan stopped: {}",e)); },
     }
     let result = acpi::ram(t.smbios, info.map, info.stride, |index,d| {
+        if index == 0 { hw.speed = d.speed; }
         topology.link(d.array,d.kib);
         log(Info,"ram",format_args!("slot={} KiB={:?} type={} MTs={:?} array={:#x}", index,d.kib,d.kind,d.speed,d.array));
     });
@@ -331,6 +347,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         log(Info,"topology",format_args!("array={:#x} slots={} occupied={} empty={} unknown_sizes={} known_KiB={} status={}",
             g.handle,g.slots,g.used,g.empty,g.unknown,g.kib,g.status()));
     }
+    hw.kib = topology.total();
     match topology.total() {
         Some(total) => log(Info,"topology",format_args!("system_KiB={}",total)),
         None => log(Warn,"topology",format_args!("Total unavailable: inconsistent or incomplete records")),
@@ -561,25 +578,15 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         log(Info,"cpu",format_args!("Model: {}",core::str::from_utf8(&brand).unwrap_or("UNKNOWN").trim_matches(char::from(0)).trim()));
     }
     if let Some(s) = info.framebuffer {
-        let id = core::arch::x86_64::__cpuid(0);
-        let mut name = [0u8; 12];
-        for (i, v) in [id.ebx, id.edx, id.ecx].iter().enumerate() {
-            name[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-        }
         let (format, pitch) = s.format();
         log(
             Info,
             "display",
             format_args!("format={} pitch_pixels={}", format, pitch),
         );
-        s.draw(
-            core::str::from_utf8(&name).unwrap_or("UNKNOWN"),
-            memory.free_pages / 256,
-            memory.entries,
-            memory.largest_pages / 256,
-            [used, frames.remaining, frames.allocations, frames.releases],
-            mapped, heap.remaining(), fw.label(),
-        );
+        s.draw(&hw);
+        log(Info,"display",format_args!("hardware cpu=[{}] board=[{}] ram_KiB={:?}",
+            hw.cpu.value(), hw.board.value(), hw.kib));
         log(Info, "display", format_args!("Framebuffer ready"));
         serial(b"\r\nVEYRA_FRAMEBUFFER_OK\r\n");
     } else {
@@ -593,7 +600,7 @@ unsafe fn kernel(info: boot::BootInfo<'static, screen::Screen>) -> ! {
         mapped, if display { "ready" } else { "absent" },
         if TSC_HZ.load(Ordering::Acquire) > 0 { "ns" } else { "ticks" },
         master == 255 && slave == 255));
-    serial(b"\r\nVEYRA_PART00045_READY\r\n");
+    serial(b"\r\nVEYRA_PART00046_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

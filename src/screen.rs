@@ -3,6 +3,55 @@ use core::{
     ptr,
 };
 
+// 21 glyphs fit in either column at every supported scale.
+#[derive(Default)]
+pub struct Label {
+    bytes: [u8; 21],
+    len: usize,
+}
+
+impl Label {
+    pub fn set(&mut self, value: &str) {
+        let v = value.trim();
+        self.len = v.len().min(21);
+        self.bytes[..self.len].copy_from_slice(&v.as_bytes()[..self.len]);
+        for b in &mut self.bytes[..self.len] {
+            if !(32..=126).contains(b) { *b = b'?'; }
+        }
+        if v.len() > 21 { self.bytes[18..].copy_from_slice(b"..."); }
+    }
+
+    pub fn value(&self) -> &str {
+        if self.len == 0 { return "Not reported"; }
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap()
+    }
+}
+
+#[derive(Default)]
+pub struct Hardware {
+    pub cpu: Label,
+    pub board: Label,
+    pub maker: Label,
+    pub bios: Label,
+    pub date: Label,
+    pub cores: Option<u16>,
+    pub threads: Option<u16>,
+    pub kib: Option<u64>,
+    pub speed: Option<u32>,
+}
+
+#[test]
+fn hardware_fields_fit() {
+    let mut l = Label::default();
+    assert_eq!(l.value(),"Not reported");
+    l.set("012345678901234567890123");
+    assert_eq!(l.value(),"012345678901234567...");
+    l.set(" A\\B ");
+    assert_eq!(l.value(),"A\\B");
+    l.set("A\nB");
+    assert_eq!(l.value(),"A?B");
+}
+
 #[repr(C)]
 struct Mode {
     max: u32,
@@ -199,43 +248,45 @@ impl Screen {
         }
         .write_fmt(args);
     }
-    pub fn draw(self, cpu: &str, mib: u64, entries: usize, largest: u64, stats: [u64; 4], mapped: u8, heap_free: usize, vendor: &str) {
+    pub fn draw(self, hw: &Hardware) {
         let s = (self.w / 320).min(self.h / 200).min(4);
         let x = (self.w - 288 * s) / 2;
         let y = (self.h - 184 * s) / 2;
-        self.rect(0, 0, self.w, self.h, 0x0b1322);
-        self.rect(x, y, 288 * s, 32 * s, 0x17263b);
-        self.line(x + 8*s, y + 5*s, 2*s, WHITE, format_args!("Veyra"));
-        self.line(x + 8*s, y + 22*s, s, DIM, format_args!("Velix Kernel / 00045"));
-        let blue = 0x94bbff;
+        self.rect(0,0,self.w,self.h,0x0b1322);
+        self.rect(x,y,288*s,32*s,0x17263b);
+        self.line(x+8*s,y+5*s,2*s,WHITE,format_args!("Veyra"));
+        self.line(x+8*s,y+22*s,s,DIM,format_args!("Velix / 00046 / AMD64"));
         self.rect(x+180*s,y+5*s,100*s,22*s,0x263e62);
-        self.line(x+197*s,y+13*s,s,WHITE,format_args!("BOOTINFO V2"));
-        for offset in [38, 72, 106, 140] {
-            for (dx, color) in [(0, MINT), (146, blue)] {
-                self.rect(x+dx*s, y+offset*s, 142*s, 30*s, 0x17263b);
-                self.rect(x+dx*s, y+offset*s, 2*s, 30*s, color);
-            }
+        self.line(x+185*s,y+13*s,s,WHITE,format_args!("HARDWARE REPORT"));
+        let cell = |col:usize,row:usize,title:&str,value:fmt::Arguments| {
+            let px=x+col*146*s;
+            let py=y+(38+row*34)*s;
+            let color=if col==0 { MINT } else { 0x94bbff };
+            self.rect(px,py,142*s,30*s,0x17263b);
+            self.rect(px,py,2*s,30*s,color);
+            self.line(px+8*s,py+4*s,s,color,format_args!("{}",title));
+            self.line(px+8*s,py+17*s,s,WHITE,value);
+        };
+        cell(0,0,"FIRST CPU",format_args!("{}",hw.cpu.value()));
+        match (hw.cores,hw.threads) {
+            (Some(c),Some(t)) => cell(1,0,"CORES / THREADS",format_args!("{} / {}",c,t)),
+            _ => cell(1,0,"CORES / THREADS",format_args!("Not reported")),
         }
-        let left = x+8*s;
-        let right = x+154*s;
-        self.line(left,y+42*s,s,MINT,format_args!("CPU / AMD64"));
-        self.line(left,y+55*s,s,WHITE,format_args!("{}",cpu));
-        self.line(right,y+42*s,s,blue,format_args!("UEFI MEMORY"));
-        self.line(right,y+55*s,s,WHITE,format_args!("{} MiB free",mib));
-        self.line(left,y+76*s,s,MINT,format_args!("PHYSICAL PAGES"));
-        self.line(left,y+89*s,s,WHITE,format_args!("{} used / {} free",stats[0],stats[1]));
-        self.line(right,y+76*s,s,blue,format_args!("KERNEL HEAP"));
-        self.line(right,y+89*s,s,WHITE,format_args!("{} KiB free",heap_free/1024));
-        self.line(left,y+110*s,s,MINT,format_args!("DISPLAY"));
-        self.line(left,y+123*s,s,WHITE,format_args!("{}x{} / {}",self.w,self.h,self.pixels.label));
-        self.line(right,y+110*s,s,blue,format_args!("PAGING"));
-        self.line(right,y+123*s,s,WHITE,format_args!("{} / 2 mapped",mapped));
-        self.line(left,y+144*s,s,MINT,format_args!("ALLOC / FREE"));
-        self.line(left,y+157*s,s,WHITE,format_args!("{} / {}",stats[2],stats[3]));
-        self.line(right,y+144*s,s,blue,format_args!("MAP / LARGEST"));
-        self.line(right,y+157*s,s,WHITE,format_args!("{} / {} MiB",entries,largest));
-        self.line(left,y+176*s,s,MINT,format_args!("Boot test complete"));
-        self.line(right,y+176*s,s,DIM,format_args!("FW {}",vendor.get(..18).unwrap_or(vendor)));
+        match hw.kib {
+            Some(k) if k%1024==0 => cell(0,1,"SYSTEM RAM",format_args!("{} MiB",k/1024)),
+            Some(k) => cell(0,1,"SYSTEM RAM",format_args!("{} KiB",k)),
+            None => cell(0,1,"SYSTEM RAM",format_args!("Not reported")),
+        }
+        match hw.speed {
+            Some(v) => cell(1,1,"FIRST MODULE",format_args!("{} MT/s",v)),
+            None => cell(1,1,"FIRST MODULE SPEED",format_args!("Not reported")),
+        }
+        cell(0,2,"BOARD MAKER",format_args!("{}",hw.maker.value()));
+        cell(1,2,"BOARD MODEL",format_args!("{}",hw.board.value()));
+        cell(0,3,"BIOS VERSION",format_args!("{}",hw.bios.value()));
+        cell(1,3,"BIOS RELEASE",format_args!("{}",hw.date.value()));
+        self.line(x+8*s,y+176*s,s,MINT,format_args!("Boot test complete"));
+        self.line(x+154*s,y+176*s,s,DIM,format_args!("{}x{} / {}",self.w,self.h,self.pixels.label));
     }
     pub fn fatal(self, title: &str, reason: fmt::Arguments, location: fmt::Arguments) {
         let s = (self.w / 320).min(self.h / 200).min(4);
@@ -243,7 +294,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00045"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00046"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
@@ -509,7 +560,7 @@ mod tests {
         assert_eq!(v[0], 0xff0000);
         assert_eq!(v[3], 0xff0000);
         assert_eq!(v[4], 0);
-        s.draw("TEST", 208, 114, 163, [2, 53000, 3, 1], 2, 45056, "EDK II");
+        s.draw(&Hardware::default());
         assert!(v[..323 * 200]
             .chunks_exact(323)
             .all(|row| row[320..] == [0; 3]));

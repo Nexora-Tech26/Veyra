@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00045_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00045_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00046_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00046_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -162,3 +162,10 @@ bios = re.findall(r"\[bios\] vendor=\[(.*?)\] version=\[(.*?)\] date=\[(.*?)\]",
 assert len(bios)==1 and all(bios[0]), bios
 cap = r"(?:None|Some\((?:true|false)\))"
 assert re.search(rf"\[bios\] pci={cap} acpi={cap} uefi={cap}",log)
+
+report = re.search(r"hardware cpu=\[(.*?)\] board=\[(.*?)\] ram_KiB=Some\((\d+)\)",log)
+assert report and int(report[3]) == int(os.getenv("RAM_MIB","256"))*1024
+if os.getenv("RAM_MIB") == "384":
+    assert report.groups()[:2] == ("TestCPU", "TestBoard")
+else:
+    assert report[2] == "Not reported"

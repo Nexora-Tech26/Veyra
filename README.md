@@ -1,7 +1,7 @@
-# Veyra — Part 00045 / BIOS identification
-An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00045-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
+# Veyra — Part 00046 / Hardware report
+An experimental Rust kernel for 64-bit AMD64 UEFI. Download the Veyra-Part00046-AMD64 artifact from Actions, unzip it and mount the ISO as a virtual DVD. Use UEFI, Secure Boot off, 256 MiB RAM and an enabled standard VGA adapter in QEMU.
 
-The kernel displays the CPU vendor, conventional free memory at handoff and screen size. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
+The boot dashboard displays CPU, RAM, board and BIOS information from SMBIOS. BOOT TEST COMPLETE stays on screen as the CPU halts. There is no shell or installer yet. For a local test see BUILD.md.
 Part 00003 introduces BootInfo v1 and reports the number of UEFI memory descriptors on screen.
 Part 00004 emits [LEVEL] [source] messages on COM1 at 115200 baud, 8N1. The Actions archive includes serial.log. The screen remains a summary.
 Part 00005 adds a fatal diagnostics screen. The default ISO boots normally. Fault injection is restricted to separate test builds.
@@ -86,3 +86,5 @@ Part 00043 joins Type 17 devices to up to 32 Type 16 arrays by handle. Only expl
 Part 00044 reads SMBIOS Type 4 populated sockets, vendor, version, core and thread counts and firmware-reported MHz. The 384 MiB fixture supplies VelixLab TestCPU. Next is Type 0 BIOS identification.
 
 Part 00045 reads SMBIOS Type 0 vendor, version, release date and firmware declarations for PCI, ACPI and UEFI. COM1 prints None for unavailable flags. These declarations are independent of active boot mode. Part 00046 will present hardware information on screen.
+
+Part 00046 shows the first populated processor, system RAM total, first device speed, board and BIOS. Missing fields read "Not reported". Long labels are shortened to fit. Detailed diagnostics remain on COM1. Next is Part 00047 kernel startup timing.
