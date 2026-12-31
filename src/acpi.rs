@@ -805,3 +805,83 @@ fn processor_fields() {
     assert_eq!(result,Ok(1));
     assert!(cpu_records(data.len()-1, |i| data[i], |_,_,_,_|{}).is_err());
 }
+
+pub struct Bios {
+    pub vendor: [u8; 64],
+    pub version: [u8; 64],
+    pub date: [u8; 64],
+    pub pci: Option<bool>,
+    pub acpi: Option<bool>,
+    pub uefi: Option<bool>,
+}
+
+impl Bios {
+    pub fn label(bytes: &[u8; 64]) -> &str {
+        let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        if n == 0 { return "unknown"; }
+        core::str::from_utf8(&bytes[..n]).unwrap_or("unknown")
+    }
+}
+
+fn bios_record(limit: usize, get: impl Fn(usize) -> u8) -> Result<Bios, &'static str> {
+    let mut p = 0;
+    while p + 4 <= limit {
+        let kind = get(p);
+        if kind == 127 { break; }
+        let len = get(p+1) as usize;
+        if len < 4 || p + len + 2 > limit { return Err("BIOS bounds"); }
+        let mut end = p + len;
+        while end + 1 < limit && (get(end) != 0 || get(end+1) != 0) { end += 1; }
+        if end + 1 >= limit { return Err("BIOS strings"); }
+        if kind == 0 {
+            if len < 18 { return Err("short Type 0"); }
+            let label = |field| {
+                let mut buf = [0; 64];
+                if get(p+field) != 0 {
+                    sm_field(0,field,end+2-p,|i| get(p+i),&mut buf)?;
+                }
+                Ok::<_, &'static str>(buf)
+            };
+            // Bit 3 means the firmware does not report BIOS characteristics.
+            let flags = get(p+10);
+            let known = flags & 8 == 0;
+            return Ok(Bios {
+                vendor: label(4)?, version: label(5)?, date: label(8)?,
+                pci: known.then_some(flags & 128 != 0),
+                acpi: (known && len >= 19).then(|| get(p+18) & 1 != 0),
+                uefi: (known && len >= 20).then(|| get(p+19) & 8 != 0),
+            });
+        }
+        p = end + 2;
+    }
+    Err("Type 0 absent")
+}
+
+pub unsafe fn bios(entry: (u8,u64), map: &[u8], stride: usize) -> Result<Bios,&'static str> {
+    let (_,_,addr,limit) = sm_range(entry,map,stride)?;
+    bios_record(limit, |i| core::ptr::read_volatile((addr+i as u64) as *const u8))
+}
+
+#[test]
+fn bios_strings_and_capabilities() {
+    let mut b = vec![0u8;20];
+    b[1]=20; b[4]=2; b[5]=1; b[8]=3; b[10]=128; b[18]=1; b[19]=8;
+    b.extend_from_slice(b"v7\0Maker\0" );
+    b.extend_from_slice(b"12/31/2026\0\0");
+    for n in 0..b.len() { assert!(bios_record(n, |i| b[..n][i]).is_err()); }
+    let fw = bios_record(b.len(), |i| b[i]).unwrap();
+    assert_eq!(Bios::label(&fw.vendor),"Maker");
+    assert_eq!(Bios::label(&fw.version),"v7");
+    assert_eq!(Bios::label(&fw.date),"12/31/2026");
+    assert_eq!((fw.pci,fw.acpi,fw.uefi),(Some(true),Some(true),Some(true)));
+    b[4]=9;
+    assert!(bios_record(b.len(), |i| b[i]).is_err());
+    b[4]=0; b[10]=8;
+    let old = bios_record(b.len(), |i| b[i]).unwrap();
+    assert_eq!(Bios::label(&old.vendor),"unknown");
+    assert_eq!((old.pci,old.acpi,old.uefi),(None,None,None));
+    let mut short = [0u8;20];
+    short[1]=18;
+    let minimal = bios_record(20,|i| short[i]).unwrap();
+    assert_eq!((minimal.pci,minimal.acpi,minimal.uefi),(Some(false),None,None));
+}

@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00044_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00044_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00045_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00045_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (38,62,98)
 for top in (38,72,106,140):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -157,3 +157,8 @@ assert cpus and sum(int(c[3]) for c in cpus)==int(os.getenv("VCPUS","1")), cpus
 assert all(0<int(c[2])<=int(c[3]) for c in cpus)
 if os.getenv("RAM_MIB")=="384":
     assert cpus[0][:2]==("VelixLab","TestCPU")
+
+bios = re.findall(r"\[bios\] vendor=\[(.*?)\] version=\[(.*?)\] date=\[(.*?)\]",log)
+assert len(bios)==1 and all(bios[0]), bios
+cap = r"(?:None|Some\((?:true|false)\))"
+assert re.search(rf"\[bios\] pci={cap} acpi={cap} uefi={cap}",log)
