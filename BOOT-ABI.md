@@ -408,3 +408,8 @@ Wire ABI remains v5 (272 bytes). After framebuffer ownership and identity valida
 ## Part 00072 — checked device leaf encoding
 
 Wire ABI remains v5 (272 bytes). Separate fresh 4 KiB device-leaf codec admits only present supervisor RW/NX plus explicit PWT/PCD/PAT bits under CPU physical-width, NXE and PAT gates. Preserve the inherited selector only when the previous cache inventory establishes a uniform UC/WC candidate. Verify every detached word against its framebuffer identity address and selector, count and digest; no candidate means skip. Image/table codec strictness is unchanged, and no new mappings or cache controls are installed.
+
+
+## Part 00073 — detached image and framebuffer hierarchy
+
+Wire ABI remains v5 (272 bytes). After the independent image-only census and uniform UC/WC policy, preflight and append typed 4 KiB device leaves to the static arena. The raw census validates the device interval disjoint from all image ranges including gaps, reconstructs exact virtual/physical identity and selector, counts image permission classes separately, and covers all slots of the complete arena. Unresolved caching skips insertion. No active hierarchy or cache register is changed.

@@ -1,7 +1,7 @@
 //! Independent, read-only census of a detached page-table arena.
 //! Inputs are raw entries, root, hardware format and the protection plan;
 //! never consume the builder's frame allocation metadata or walk methods.
-use crate::{arena::{Arena,Span,CAPACITY,PAGE,WORDS},protect::{Policy,Range},pte::{Format,Digest}};
+use crate::{arena::{Arena,Span,CAPACITY,PAGE,WORDS},protect::{Policy,Range},pte::{Format,Digest,DevicePlan}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error {
@@ -10,17 +10,18 @@ pub enum Error {
     Revisited(usize), EmptyTable(usize), InvalidLeaf(u64),
     UnexpectedMapping(u64), Alias{va:u64,pa:u64}, Policy(u64),
     Orphan{frame:usize,slot:usize}, Missing{expected:u64,actual:u64},
-    Counts, ActiveRootChanged,
+    Counts, ActiveRootChanged, DevicePlan(u64), DevicePolicy(u64),
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct Summary {
     pub frames:usize,pub links:usize,pub leaves:u64,pub unused:usize,
     pub levels:[usize;5],pub rx:u64,pub ro:u64,pub rw:u64,pub absent:u64,
     pub zero_slots:usize,pub present_digest:u64,pub arena_digest:u64,
+    pub devices:u64,pub device_digest:u64,
 }
 struct Census<'a> {
     arena:&'a Arena,span:Span,format:Format,plan:&'a [Range],
-    seen:u64,stats:Summary,leaves:Digest,
+    seen:u64,stats:Summary,leaves:Digest,device:Option<DevicePlan>,device_words:Digest,pat:bool,
 }
 fn address_limit(depth:u8)->Result<u64,Error>{
     match depth {4=>Ok(1<<47),5=>Ok(1<<56),_=>Err(Error::Depth(depth))}
@@ -56,6 +57,19 @@ impl<'a> Census<'a>{
             if is_root&&slot>=WORDS/2{return Err(Error::UpperHalf{frame,slot});}
             let va=prefix|((slot as u64)<<(12+9*(level-1)));
             if level==1{
+                // Classify by reconstructed virtual address, NOT physical
+                // address, raw flags or builder metadata. This also handles
+                // selector 0, whose encoding can match an image RW leaf.
+                if let Some(p)=self.device.filter(|p|p.contains(va)){
+                    let got=self.format.decode_device(word,self.pat).map_err(|_|Error::DevicePolicy(va))?;
+                    if got.physical!=va{return Err(Error::Alias{va,pa:got.physical});}
+                    if got.selector!=p.selector(){return Err(Error::DevicePolicy(va));}
+                    self.stats.devices+=1;
+                    self.stats.leaves+=1;
+                    self.leaves.observe(va,word);
+                    self.device_words.observe(va,word);
+                    continue;
+                }
                 let got=self.format.decode_leaf(word).map_err(|_|Error::InvalidLeaf(va))?;
                 let want=self.plan.iter().find(|r|r.start<=va&&va<r.end)
                     .map(|r|r.policy).filter(|p|*p!=Policy::Unmapped)
@@ -86,12 +100,24 @@ impl<'a> Census<'a>{
     }
 }
 pub fn inspect(arena:&Arena,span:Span,root:u64,format:Format,depth:u8,plan:&[Range])->Result<Summary,Error>{
+    inspect_with_device(arena,span,root,format,depth,plan,None,false)
+}
+pub fn inspect_with_device(arena:&Arena,span:Span,root:u64,format:Format,depth:u8,plan:&[Range],
+    device:Option<DevicePlan>,pat:bool)->Result<Summary,Error>{
     let limit=address_limit(depth)?;
     if arena as *const Arena as u64!=span.base(){return Err(Error::ArenaBase);}
     if root!=span.base(){return Err(Error::Root);}
     for pa in span.frames(){format.encode_table(pa).map_err(|_|Error::PhysicalWidth(pa))?;}
-    let (expected,absent)=plan_counts(plan,limit)?;
-    let mut c=Census{arena,span,format,plan,seen:0,stats:Summary::default(),leaves:Digest::new()};
+    let (image_expected,absent)=plan_counts(plan,limit)?;
+    let device_expected=if let Some(p)=device{
+        p.validate(format,depth,pat).map_err(|_|Error::DevicePlan(p.start()))?;
+        for r in plan{
+            if p.start()<r.end&&r.start<p.end(){return Err(Error::DevicePlan(p.start()));}
+        }
+        p.pages()
+    }else{0};
+    let expected=image_expected.checked_add(device_expected).ok_or(Error::Counts)?;
+    let mut c=Census{arena,span,format,plan,seen:0,stats:Summary::default(),leaves:Digest::new(),device,device_words:Digest::new(),pat};
     c.walk(0,depth,0,true)?;
     let mut digest=Digest::new();
     for frame in 0..CAPACITY{
@@ -109,13 +135,14 @@ pub fn inspect(arena:&Arena,span:Span,root:u64,format:Format,depth:u8,plan:&[Ran
     // is missing, and no unmapped page or outside mapping is present.
     if expected!=c.stats.leaves{return Err(Error::Missing{expected,actual:c.stats.leaves});}
     if c.stats.links+1!=c.stats.frames||c.stats.frames!=c.seen.count_ones() as usize||
-        c.stats.rx+c.stats.ro+c.stats.rw!=c.stats.leaves||
+        c.stats.rx+c.stats.ro+c.stats.rw!=image_expected||c.stats.devices!=device_expected||
         c.stats.zero_slots+c.stats.links+c.stats.leaves as usize!=CAPACITY*WORDS{
         return Err(Error::Counts);
     }
     c.stats.unused=CAPACITY-c.stats.frames;
     c.stats.absent=absent;
     c.stats.present_digest=c.leaves.value();
+    c.stats.device_digest=c.device_words.value();
     c.stats.arena_digest=digest.value();
     Ok(c.stats)
 }
@@ -202,6 +229,39 @@ mod tests{
         assert_eq!(inspect(&a,s,s.base(),fmt(),4,&plan),Err(Error::UpperHalf{frame:0,slot:256}));
         a.write_word(0,256,0);a.write_word(f,1,0);
         assert_eq!(inspect(&a,s,s.base(),fmt(),4,&plan),Err(Error::EmptyTable(f)));
+    }
+    #[test] fn independent_mixed_device_census_and_rejects_mutations(){
+        let mut a=Arena::new();let s=span(&a);
+        let f=chain(&mut a,s,4,0x1000);
+        let plan=[range(0x1000,0x2000,Policy::ReadExecute),range(0x2000,0x3000,Policy::Unmapped)];
+        let dev=DevicePlan::new(fmt(),4,0x4000,0x6000,7,0,true).unwrap();
+        let d4=fmt().encode_device(0x4000,7,true).unwrap();
+        let d5=fmt().encode_device(0x5000,7,true).unwrap();
+        a.write_word(f,1,0x1001);a.write_word(f,4,d4);a.write_word(f,5,d5);
+        let c=inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(dev),true).unwrap();
+        assert_eq!((c.rx,c.ro,c.rw,c.devices,c.leaves,c.absent),(1,0,0,2,3,1));
+        let mut d=Digest::new();d.observe(0x4000,d4);d.observe(0x5000,d5);
+        assert_eq!(c.device_digest,d.value());
+        assert_eq!(inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(dev),false),Err(Error::DevicePlan(0x4000)));
+        a.write_word(f,5,d5^8);
+        assert_eq!(inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(dev),true),Err(Error::DevicePolicy(0x5000)));
+        a.write_word(f,5,d4);
+        assert_eq!(inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(dev),true),Err(Error::Alias{va:0x5000,pa:0x4000}));
+        a.write_word(f,5,0);
+        assert_eq!(inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(dev),true),Err(Error::Missing{expected:3,actual:2}));
+        let overlap=DevicePlan::new(fmt(),4,0x2000,0x4000,0,0,true).unwrap();
+        assert_eq!(inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(overlap),true),Err(Error::DevicePlan(0x2000)));
+    }
+    #[test] fn selector_zero_is_recognized_by_va_not_flags(){
+        let mut a=Arena::new();let s=span(&a);
+        let f=chain(&mut a,s,4,0x1000);
+        let plan=[range(0x1000,0x2000,Policy::ReadWrite)];
+        let dev=DevicePlan::new(fmt(),4,0x3000,0x4000,0,0,true).unwrap();
+        a.write_word(f,1,fmt().encode_leaf(0x1000,Policy::ReadWrite.leaf_permissions()).unwrap());
+        a.write_word(f,3,fmt().encode_device(0x3000,0,true).unwrap());
+        let c=inspect_with_device(&a,s,s.base(),fmt(),4,&plan,Some(dev),true).unwrap();
+        assert_eq!((c.rw,c.devices,c.leaves),(1,1,2));
+        assert_eq!(inspect(&a,s,s.base(),fmt(),4,&plan),Err(Error::UnexpectedMapping(0x3000)));
     }
     #[test] fn rejects_invalid_plan_and_root(){
         let a=Arena::new();let s=span(&a);

@@ -24,6 +24,33 @@ pub struct Format {bits:u8,mask:u64,nxe:bool}
 pub struct Leaf {pub physical:u64,pub permissions:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct DeviceLeaf {pub physical:u64,pub selector:u8}
+// The BSP's conservative cache candidate describes one contiguous device
+// range. Never represents an authorization to activate the hierarchy.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct DevicePlan {start:u64,end:u64,selector:u8,kind:u8}
+impl DevicePlan {
+    pub fn new(format:Format,depth:u8,start:u64,end:u64,selector:u8,kind:u8,pat:bool)->Result<Self,Error>{
+        let p=Self{start,end,selector,kind};
+        p.validate(format,depth,pat)?;
+        Ok(p)
+    }
+    pub fn validate(self,format:Format,depth:u8,pat:bool)->Result<(),Error>{
+        let limit=match depth{4=>1u64<<47,5=>1u64<<56,_=>return Err(Error::DevicePolicy(self.start))};
+        if self.start==0||self.start>=self.end||self.start%PAGE!=0||self.end%PAGE!=0||
+            self.end>limit||self.end-self.start>16384*PAGE||!matches!(self.kind,0|1){
+            return Err(Error::DevicePolicy(self.start));
+        }
+        format.encode_device(self.start,self.selector,pat)?;
+        format.encode_device(self.end-PAGE,self.selector,pat)?;
+        Ok(())
+    }
+    pub fn start(self)->u64{self.start}
+    pub fn end(self)->u64{self.end}
+    pub fn selector(self)->u8{self.selector}
+    pub fn kind(self)->u8{self.kind}
+    pub fn pages(self)->u64{(self.end-self.start)/PAGE}
+    pub fn contains(self,va:u64)->bool{self.start<=va&&va<self.end}
+}
 impl Format {
     // Limit this format to conventional long-mode physical address widths.
     // NXE may only be set if CPUID advertises NX support.
@@ -218,6 +245,21 @@ mod tests {
         assert_eq!(f.verify_device(w,0x80000000,6,true),Err(Error::DevicePolicy(0x80000000)));
         assert_eq!(f.verify_device(w,0x80001000,7,true),Err(Error::DevicePolicy(0x80001000)));
         assert_eq!(f.decode_device(w|(1<<40),true),Err(Error::Address(0x80000000|(1<<40))));
+    }
+    #[test] fn device_plan_requires_bounded_aligned_safe_candidate(){
+        let f=Format::new(40,true,true).unwrap();
+        let p=DevicePlan::new(f,4,0x80000000,0x803e8000,7,0,true).unwrap();
+        assert_eq!((p.start(),p.end(),p.pages(),p.selector(),p.kind()),(0x80000000,0x803e8000,1000,7,0));
+        assert!(p.contains(p.end()-PAGE)&&!p.contains(p.end()));
+        assert!(DevicePlan::new(f,4,0x80000000,0x84001000,0,0,true).is_err());
+        assert!(DevicePlan::new(f,4,0x80000001,0x80002000,0,0,true).is_err());
+        assert!(DevicePlan::new(f,4,0x80000000,0x80002000,0,6,true).is_err());
+        assert!(DevicePlan::new(f,4,0x80000000,0x80002000,8,0,true).is_err());
+        assert!(DevicePlan::new(f,4,(1<<40)-4096,(1<<40)+4096,0,0,true).is_err());
+        assert!(DevicePlan::new(f,4,0x80000000,0x80002000,0,0,false).is_err());
+        let f=Format::new(52,true,true).unwrap();
+        assert!(DevicePlan::new(f,4,1<<48,(1<<48)+PAGE,0,1,true).is_err());
+        assert!(DevicePlan::new(f,5,1<<48,(1<<48)+PAGE,0,1,true).is_ok());
     }
     #[test] fn digest_is_ordered_little_endian() {
         let mut d=Digest::new();

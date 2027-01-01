@@ -821,14 +821,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             .unwrap_or_else(|e|fresh_error(e));
         log(Info,"audit",format_args!("inject extra_va={:#x}",extra));
     }
-    core::mem::drop(fresh);
     #[cfg(feature="test-audit-orphan")]
     {
         assert!(stats.unused>0);
-        arena.write_word(arena::CAPACITY-1,arena::WORDS-1,1);
+        fresh.inject_orphan();
         log(Info,"audit",format_args!("inject orphan_frame={} slot={}",arena::CAPACITY-1,arena::WORDS-1));
     }
-    let audited=audit::inspect(arena,arena_span,candidate_root,format,depth,protection.ranges())
+    let audited=audit::inspect(fresh.backing(),arena_span,candidate_root,format,depth,protection.ranges())
         .unwrap_or_else(|e|audit_error(e));
     if audited.frames!=stats.frames||audited.links!=stats.links||audited.leaves!=actual_present||
         audited.unused!=stats.unused||audited.levels!=stats.levels||
@@ -842,7 +841,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"audit",format_args!("census=ok root={:#x} levels={} tables={} links={} leaves={} unused={} zero_slots={} rx={} ro={} rw={} absent={} present_digest={:#018x} arena_digest={:#018x} exact=true raw=true cr3_before={:#x} cr3_after={:#x} active=false",
         candidate_root,depth,audited.frames,audited.links,audited.leaves,audited.unused,audited.zero_slots,
         audited.rx,audited.ro,audited.rw,audited.absent,audited.present_digest,audited.arena_digest,cr3,cr3_after_audit));
-    // Prepare device mapping prerequisites without changing any page table.
+    // Prepare device mapping prerequisites before extending the detached tables.
     // The dependency on the inherited framebuffer mapping remains explicit.
     if let Some(s)=info.framebuffer {
         let (base,used,aperture)=s.aperture();
@@ -990,12 +989,54 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             if device_cr3!=cr3{fbmap_error(fbmap::Error::ActiveRootChanged);}
             log(Info,"device-pte",format_args!("encode=ok start={:#x} end={:#x} pages={} selector={} effective_type={} first={:#018x} last={:#018x} digest={:#018x} supervisor_rw_nx=true detached=true cr3_before={:#x} cr3_after={:#x} applied=false",
                 fb.page_start,fb.page_end,count,selector,kind,first,last,digest.value(),cr3,device_cr3));
+            let plan=pte::DevicePlan::new(format,depth,fb.page_start,fb.page_end,selector,kind,pat_supported)
+                .unwrap_or_else(|e|device_pte_error(e));
+            let added=fresh.append_device(plan,pat_supported).unwrap_or_else(|e|fresh_error(e));
+            let combined=fresh.summary().unwrap_or_else(|e|fresh_error(e));
+            let mut written_digest=pte::Digest::new();
+            for va in (plan.start()..plan.end()).step_by(4096){
+                let word=fresh.device_word(va,pat_supported).unwrap_or_else(|e|fresh_error(e));
+                written_digest.observe(va,word);
+            }
+            if combined.frames!=stats.frames+added||combined.links+1!=combined.frames||
+                combined.leaves!=stats.leaves+count as usize||combined.devices as u64!=count||
+                written_digest.value()!=digest.value(){
+                fresh_error(fresh::Error::Counts);
+            }
+            log(Info,"device-tree",format_args!("readback=ok root={:#x} levels={} tables={} added_tables={} links={} leaves={} image_pages={} device_pages={} unused={} l1={} l2={} l3={} l4={} l5={} selector={} effective_type={} device_digest={:#018x} arena_digest={:#018x} active=false",
+                candidate_root,depth,combined.frames,added,combined.links,combined.leaves,stats.leaves,combined.devices,combined.unused,
+                combined.levels[0],combined.levels[1],combined.levels[2],combined.levels[3],combined.levels[4],plan.selector(),plan.kind(),written_digest.value(),combined.digest));
+            #[cfg(any(feature="test-combined-cache",feature="test-combined-missing"))]
+            {
+                let va=plan.end()-4096;
+                let (old,word)=fresh.inject_device(va,cfg!(feature="test-combined-missing")).unwrap_or_else(|e|fresh_error(e));
+                log(Info,"device-tree",format_args!("inject va={:#x} original={:#018x} word={:#018x}",va,old,word));
+            }
+            let final_audit=audit::inspect_with_device(fresh.backing(),arena_span,candidate_root,format,depth,protection.ranges(),Some(plan),pat_supported)
+                .unwrap_or_else(|e|audit_error(e));
+            if final_audit.frames!=combined.frames||final_audit.links!=combined.links||
+                final_audit.leaves!=combined.leaves as u64||final_audit.unused!=combined.unused||
+                final_audit.levels!=combined.levels||final_audit.rx!=audited.rx||final_audit.ro!=audited.ro||
+                final_audit.rw!=audited.rw||final_audit.absent!=audited.absent||
+                final_audit.devices!=count||final_audit.device_digest!=written_digest.value()||
+                final_audit.arena_digest!=combined.digest{
+                audit_error(audit::Error::Counts);
+            }
+            let after:u64;
+            asm!("mov {}, cr3", out(reg) after,options(nomem,nostack,preserves_flags));
+            if after!=cr3{audit_error(audit::Error::ActiveRootChanged);}
+            log(Info,"device-tree",format_args!("audit=ok root={:#x} tables={} links={} leaves={} rx={} ro={} rw={} device_pages={} absent={} zero_slots={} present_digest={:#018x} device_digest={:#018x} arena_digest={:#018x} cr3_before={:#x} cr3_after={:#x} exact=true active=false",
+                candidate_root,final_audit.frames,final_audit.links,final_audit.leaves,final_audit.rx,final_audit.ro,final_audit.rw,final_audit.devices,final_audit.absent,final_audit.zero_slots,
+                final_audit.present_digest,final_audit.device_digest,final_audit.arena_digest,cr3,after));
         }else{
             log(Info,"device-pte",format_args!("skipped=no-cache-candidate applied=false"));
+            log(Info,"device-tree",format_args!("skipped=no-cache-candidate active=false"));
         }
     }else{
         log(Info,"fbmap",format_args!("absent=true applied=false"));
+        log(Info,"device-tree",format_args!("skipped=no-framebuffer active=false"));
     }
+    core::mem::drop(fresh);
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -1208,7 +1249,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00072_READY\r\n");
+    serial(b"\r\nVEYRA_PART00073_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

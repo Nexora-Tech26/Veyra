@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00072_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00072_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00073_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00073_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00072_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00073_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00072_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00073_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00072_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00073_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -746,3 +746,39 @@ else:
     assert tuple(int(v,0) for v in devices[0])==expected
 assert "[device-pte] inject" not in log
 assert log.index("[mtrr] framebuffer=checked") < log.index("[device-pte] ") < log.index("[pmm] regions=")
+
+# Reconstruct the full detached combined hierarchy, including all unused
+# slots. The original image tree remains the prefix of allocated frames.
+assert "[device-tree] inject" not in log
+if candidate_sel==255:
+    assert log.count("[device-tree] skipped=no-cache-candidate active=false")==1
+    assert "[device-tree] readback=ok" not in log and "[device-tree] audit=ok" not in log
+else:
+    previous_used=len(prefix_to_frame)
+    assert previous_used==used
+    for va,w in pairs:
+        for level in range(depth,1,-1):
+            parent=prefix_to_frame[(level,va>>(12+9*level))]
+            key=(level-1,va>>(12+9*(level-1)))
+            if key not in prefix_to_frame:
+                child=len(prefix_to_frame)
+                assert child<64
+                prefix_to_frame[key]=child
+                levels[level-2]+=1
+                index=(va>>(12+9*(level-1)))&511
+                assert slots[parent][index]==0
+                slots[parent][index]=(ab+child*4096)|3
+        frame=prefix_to_frame[(1,va>>21)]
+        index=(va>>12)&511
+        assert slots[frame][index]==0
+        slots[frame][index]=w
+    n=len(prefix_to_frame)
+    added=n-previous_used
+    total=encoded_present+fpages
+    combined_digest=pte_digest((ab+f*4096+i*8,w) for f,ts in enumerate(slots) for i,w in enumerate(ts))
+    combined_present=pte_digest(sorted([(va,w) for va,w in all_leaves if w]+pairs))
+    device_digest=pte_digest(pairs)
+    readback=f"[device-tree] readback=ok root={ab:#x} levels={depth} tables={n} added_tables={added} links={n-1} leaves={total} image_pages={encoded_present} device_pages={fpages} unused={64-n} l1={levels[0]} l2={levels[1]} l3={levels[2]} l4={levels[3]} l5={levels[4]} selector={candidate_sel} effective_type={candidate_ty} device_digest=0x{device_digest:016x} arena_digest=0x{combined_digest:016x} active=false"
+    audit=f"[device-tree] audit=ok root={ab:#x} tables={n} links={n-1} leaves={total} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} device_pages={fpages} absent={np-encoded_present} zero_slots={64*512-(n-1)-total} present_digest=0x{combined_present:016x} device_digest=0x{device_digest:016x} arena_digest=0x{combined_digest:016x} cr3_before={cr3:#x} cr3_after={cr3:#x} exact=true active=false"
+    assert log.count(readback)==log.count(audit)==1
+    assert log.index("[device-pte] encode=ok") < log.index(readback) < log.index(audit) < log.index("[pmm] regions=")
