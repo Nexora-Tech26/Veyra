@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00053_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00053_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00054_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00054_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00053_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00054_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00053_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00054_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -214,15 +214,15 @@ checks = im.crop((x,y+153*s,x+288*s,y+170*s))
 assert list(checks.getdata()).count((87,230,191)) > 20*s*s
 assert list(checks.getdata()).count((167,186,212)) > 20*s*s
 
-# Wire ABI v3 reconstructs BootInfo and firmware snapshot.
-abi = re.findall(r"\[handoff\] abi=3 header_bytes=176 map_bytes=(\d+) stride=(\d+) descriptor_version=1 checksum=(0x[0-9a-f]{8}) exit_attempt=([123]) map_addr=(0x[0-9a-f]+) capacity=(\d+) owner=image-static verified",log)
+# Wire ABI v4 reconstructs BootInfo and firmware snapshot.
+abi = re.findall(r"\[handoff\] abi=4 header_bytes=240 map_bytes=(\d+) stride=(\d+) descriptor_version=1 checksum=(0x[0-9a-f]{8}) exit_attempt=([123]) map_addr=(0x[0-9a-f]+) capacity=(\d+) owner=image-static verified",log)
 assert len(abi)==1,abi
 size,stride,wire_checksum,wire_attempt,map_addr,capacity=abi[0]
 assert int(map_addr,16)>0 and int(map_addr,16)%8==0
 assert int(capacity)==128*1024 and int(size)<=int(capacity)
 assert int(size)==int(entries)*int(stride) and wire_checksum==checksum and wire_attempt==attempt
 assert f"BootInfo v2 map_bytes={size} stride={stride}" in log
-assert log.index("[handoff] map_preflight=ok") < log.index("[handoff] abi=3") < log.index("[progress] completed=0/7")
+assert log.index("[handoff] map_preflight=ok") < log.index("[handoff] abi=4") < log.index("[progress] completed=0/7")
 
 # Wire-decoded firmware snapshot must agree with the subsequent discovery log.
 snap = re.findall(r"\[handoff\] firmware_wire=ok bytes=112 vendor_bytes=(\d+) revision=(0x[0-9a-f]{8}) tables=(\d+) acpi_guid=([12]) rsdp=(0x[0-9a-f]+) smbios_guid=([23]) entry=(0x[0-9a-f]+)",log)
@@ -231,4 +231,13 @@ vendor_len,rev,count,acpi,rsdp,smbios,entry=snap[0]
 assert 0<int(vendor_len)<=64 and int(count)>0
 assert re.search(rf"\[firmware\] vendor=\[.+?\] revision={rev} tables={count} truncated=false",log)
 assert f"[tables] scanned={min(int(count),4096)} acpi_guid={acpi} rsdp={rsdp} smbios_guid={smbios} entry={entry}" in log
-assert log.index("[handoff] abi=3") < log.index("[handoff] firmware_wire=ok") < log.index("[progress] completed=0/7")
+assert log.index("[handoff] abi=4") < log.index("[handoff] firmware_wire=ok") < log.index("[progress] completed=0/7")
+
+# The reconstructed framebuffer must agree with the actual QEMU screen.
+fb = re.findall(r"\[handoff\] framebuffer_wire=ok bytes=64 width=(\d+) height=(\d+) pitch=(\d+) format=(RGBX|BGRX|MASK32|MASK16) used_bytes=(\d+)",log)
+assert len(fb)==1,fb
+width,height,pitch,fmt,used=fb[0]
+assert (int(width),int(height)) == im.size
+assert (fmt,pitch)==layout.groups()
+assert int(used)==int(pitch)*int(height)*(2 if fmt=="MASK16" else 4)
+assert log.index("[handoff] firmware_wire=ok") < log.index("[handoff] framebuffer_wire=ok") < log.index("[progress] completed=0/7")

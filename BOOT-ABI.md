@@ -1,15 +1,15 @@
-# Velix loader handoff ABI v3 (Part 00053)
+# Velix loader handoff ABI v4 (Part 00054)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
 All integers are unsigned little-endian, offsets are byte offsets, and the
-header is exactly 176 bytes. There is no Rust/C struct layout dependency.
+header is exactly 240 bytes. There is no Rust/C struct layout dependency.
 
 | Offset | Size | Meaning |
 |---:|---:|---|
 | 0 | 8 | ASCII VELIXHOF |
-| 8 | 2 | ABI version = 3 |
-| 10 | 2 | Header bytes = 176 |
+| 8 | 2 | ABI version = 4 |
+| 10 | 2 | Header bytes = 240 |
 | 12 | 4 | Flags = 1 (bit 0: ExitBootServices succeeded; other bits zero) |
 | 16 | 4 | Memory-map bytes, nonzero and at most 128 KiB |
 | 20 | 4 | EFI descriptor stride, at least 40, multiple of 8 |
@@ -34,6 +34,18 @@ header is exactly 176 bytes. There is no Rust/C struct layout dependency.
 | 104 | 64 | Sanitized printable ASCII vendor, zero-padded |
 | 168 | 4 | FNV-1a checksum of bytes 64–167 inclusive |
 | 172 | 4 | Reserved, must be zero |
+| 176 | 4 | Framebuffer presence (0 absent, 1 present) |
+| 180 | 4 | Bytes per pixel (2 or 4) |
+| 184 | 8 | Identity-mapped framebuffer base |
+| 192 | 8 | Used byte extent (pitch × height × bytes per pixel) |
+| 200 | 4 | Visible width in pixels |
+| 204 | 4 | Visible height in pixels |
+| 208 | 4 | Pitch in pixels |
+| 212 | 4 | Pixel format (0 RGBX, 1 BGRX, 2 bitmask) |
+| 216 | 12 | Red, green, blue masks, three u32 values |
+| 228 | 4 | Reserved, must be zero |
+| 232 | 4 | FNV-1a checksum of bytes 176–231 inclusive if present |
+| 236 | 4 | Reserved, must be zero |
 
 The decoder rejects incorrect length, signatures, versions, flags, reserved
 bits, invalid revisions and attempt counts. The map byte count must be an
@@ -52,16 +64,24 @@ the number of present directory entries. The extension checksum detects
 accidental changes. No firmware table address is dereferenced during decoding;
 the existing ACPI/SMBIOS parsers validate the target range and structures.
 
-For now storage remains static inside the EFI image (128 KiB), and only the
-optional framebuffer still crosses the boundary as native Rust data. The kernel constructs
+The framebuffer extension uses all zeros for absence. A present screen is
+validated for marker, reserved bytes, checksum, supported pixel format, masks,
+minimum dimensions, pitch, alignment, checked byte bounds, and exact match
+to the trusted local GOP capture. Only the used byte extent is encoded, not
+the entire aperture size. No native screen argument crosses the entry boundary;
+the reconstructed screen is used for progress and the final dashboard. The
+capture is still retained in the same EFI image as a trust anchor; no wire
+address is dereferenced independently.
+
+For now storage remains static inside the EFI image (128 KiB). The kernel constructs
 a slice only from the known local buffer, never from wire-provided addresses.
 This does not establish a general external-loader pointer contract or prove
 identity mapping independently. The checksum is an accidental corruption
-check, not cryptographic authentication. ABI v1 and v2 are historical and are rejected by this decoder.
+check, not cryptographic authentication. ABI v1 through v3 are historical and are rejected by this decoder.
 
 CI covers exact offsets, malformed versions/flags/lengths/checksums, capacity,
 null/misaligned/overflowing/mismatched addresses and loader coverage gaps or
 non-loader descriptors. The `--test-handoff` image intentionally supplies an
 unsupported version and `--test-address` supplies an incorrect aligned address
-after ExitBootServices. The `--test-firmware` image corrupts a firmware revision byte to exercise the independently checked extension. All must halt before startup. These injected errors
+after ExitBootServices. The `--test-firmware` image corrupts a firmware revision byte to exercise the independently checked extension. The `--test-framebuffer` image corrupts a width byte, and normal boot verifies reconstructed geometry and pixels against the QEMU screendump. All negative images must halt before startup. These injected errors
 are absent from the published ISO.

@@ -215,12 +215,12 @@ pub struct BootInfo<'a, F> {
     pub descriptor_version: u32,
 }
 
-// Wire ABI v3: the firmware snapshot is now encoded too. Only the optional
-// screen remains a native value at the in-image loader/kernel boundary.
-pub const HANDOFF_ABI: u16 = 3;
-pub const HANDOFF_SIZE: usize = 176;
+// Wire ABI v4: firmware and framebuffer snapshots occupy fixed subranges.
+pub const HANDOFF_ABI: u16 = 4;
+pub const HANDOFF_SIZE: usize = 240;
 pub const FIRMWARE_OFFSET: usize = 64;
 pub const FIRMWARE_BYTES: usize = 112;
+pub const FRAMEBUFFER_OFFSET: usize = FIRMWARE_OFFSET + FIRMWARE_BYTES;
 const HANDOFF_MAGIC: &[u8; 8] = b"VELIXHOF";
 const EXITED_BOOT_SERVICES: u32 = 1;
 const IMAGE_STATIC: u32 = 1; // backing storage retained by the loader image
@@ -296,7 +296,7 @@ pub fn encode_handoff(size: usize, stride: usize, descriptor_version: u32,
         descriptor_version, checksum, uefi_revision, exit_attempt, map_addr,
         map_capacity: u32::try_from(map_capacity).map_err(|_| Error::Layout)?,
     }.encode()?;
-    firmware.encode_wire(&mut wire[FIRMWARE_OFFSET..])?;
+    firmware.encode_wire(&mut wire[FIRMWARE_OFFSET..FRAMEBUFFER_OFFSET])?;
     Ok(wire)
 }
 
@@ -307,7 +307,7 @@ impl<'a,F> BootInfo<'a,F> {
     pub fn from_wire(wire: &[u8], backing: &'a [u8], framebuffer: Option<F>)
         -> Result<Self, Error> {
         let h = Handoff::decode(wire)?;
-        let firmware = Firmware::decode_wire(&wire[FIRMWARE_OFFSET..])?;
+        let firmware = Firmware::decode_wire(&wire[FIRMWARE_OFFSET..FRAMEBUFFER_OFFSET])?;
         // Compare with trusted kernel-owned backing, never create a slice
         // from the untrusted address. Only the initialized map prefix is used.
         if h.map_capacity as usize != backing.len() { return Err(Error::Layout); }
@@ -542,7 +542,7 @@ mod tests {
         fw.system.record(ACPI2,0x1000);
         fw.system.record(SMBIOS3,0x2000);
         let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144,&fw).unwrap();
-        assert_eq!(&wire[..16], b"VELIXHOF\x03\x00\xb0\x00\x01\x00\x00\x00");
+        assert_eq!(&wire[..16], b"VELIXHOF\x04\x00\xf0\x00\x01\x00\x00\x00");
         assert_eq!(&wire[16..28], &[96,0,0,0,48,0,0,0,1,0,0,0]);
         assert_eq!(&wire[32..48], &[0x46,0,2,0,2,0,0,0,2,0,0,0,0,0,0,0]);
         assert_eq!(&wire[48..56], &addr.to_le_bytes());

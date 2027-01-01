@@ -127,7 +127,7 @@ struct Gop {
     mode: *const Mode,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Screen {
     base: usize,
     stride: usize,
@@ -156,7 +156,7 @@ pub unsafe fn locate(services: *const usize) -> Option<Screen> {
     Screen::from_mode(mode.base as usize, mode.size, i)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pixels {
     masks: [u32; 3],
     bytes: usize,
@@ -206,6 +206,15 @@ impl Pixels {
     }
 }
 
+// Canonical little-endian framebuffer extension, independent of Rust layout.
+pub const WIRE_BYTES: usize = 64;
+#[derive(Debug, PartialEq, Eq)]
+pub enum WireError { Layout, Protocol, Integrity, Range }
+
+fn wire_checksum(data: &[u8]) -> u32 {
+    data.iter().fold(0x811c9dc5u32, |v, &b| (v ^ b as u32).wrapping_mul(0x01000193))
+}
+
 const MINT: u32 = 0x57e6bf;
 const WHITE: u32 = 0xf0f6ff;
 const DIM: u32 = 0xa7bad4;
@@ -234,6 +243,68 @@ impl Screen {
             pixels,
         })
     }
+    fn used_bytes(self) -> usize {
+        // from_mode has already checked multiplication and aperture bounds.
+        self.stride * self.h * self.pixels.bytes
+    }
+
+    pub fn geometry(self) -> (usize,usize,usize,usize) {
+        (self.w,self.h,self.stride,self.used_bytes())
+    }
+
+    pub fn encode_wire(display: Option<Self>) -> [u8;WIRE_BYTES] {
+        let mut wire = [0;WIRE_BYTES];
+        if let Some(s) = display {
+            let format: u32 = match s.pixels.label {
+                "RGBX" => 0, "BGRX" => 1, _ => 2,
+            };
+            for (offset,word) in [(0,1),(4,s.pixels.bytes as u32),
+                (24,s.w as u32),(28,s.h as u32),(32,s.stride as u32),(36,format),
+                (40,s.pixels.masks[0]),(44,s.pixels.masks[1]),(48,s.pixels.masks[2])] {
+                wire[offset..offset+4].copy_from_slice(&word.to_le_bytes());
+            }
+            wire[8..16].copy_from_slice(&(s.base as u64).to_le_bytes());
+            wire[16..24].copy_from_slice(&(s.used_bytes() as u64).to_le_bytes());
+            let checksum = wire_checksum(&wire[..56]);
+            wire[56..60].copy_from_slice(&checksum.to_le_bytes());
+        }
+        wire
+    }
+
+    // The trusted GOP capture still belongs to this image. Validate the range
+    // against it before constructing a new Screen; never trust a wire pointer.
+    pub fn decode_wire(wire: &[u8], trusted: Option<Self>) -> Result<Option<Self>,WireError> {
+        if wire.len() != WIRE_BYTES { return Err(WireError::Layout); }
+        let u32_at = |i| u32::from_le_bytes(wire[i..i+4].try_into().unwrap());
+        let u64_at = |i| u64::from_le_bytes(wire[i..i+8].try_into().unwrap());
+        if u32_at(0) == 0 {
+            if wire.iter().any(|&v| v != 0) { return Err(WireError::Protocol); }
+            return if trusted.is_none() { Ok(None) } else { Err(WireError::Range) };
+        }
+        if u32_at(0) != 1 || u32_at(52) != 0 || u32_at(60) != 0 {
+            return Err(WireError::Protocol);
+        }
+        if wire_checksum(&wire[..56]) != u32_at(56) { return Err(WireError::Integrity); }
+        let trusted = trusted.ok_or(WireError::Range)?;
+        let base = usize::try_from(u64_at(8)).map_err(|_| WireError::Range)?;
+        let len = usize::try_from(u64_at(16)).map_err(|_| WireError::Range)?;
+        if base != trusted.base || len != trusted.used_bytes() { return Err(WireError::Range); }
+        let bytes = u32_at(4);
+        let full = match bytes { 2 => 0xffff, 4 => u32::MAX, _ => return Err(WireError::Protocol) };
+        let masks = [u32_at(40),u32_at(44),u32_at(48)];
+        if masks.iter().any(|&m| m & !full != 0) { return Err(WireError::Protocol); }
+        let i = Info { version: 0, width: u32_at(24), height: u32_at(28),
+            stride: u32_at(32), format: u32_at(36),
+            masks: [masks[0],masks[1],masks[2],full & !(masks[0]|masks[1]|masks[2])] };
+        // The lifetime/range guarantee is inherited from the validated capture.
+        let s = unsafe { Self::from_mode(base,len,&i) }.ok_or(WireError::Layout)?;
+        if s.pixels.bytes != bytes as usize || s.pixels.masks != masks || s.used_bytes() != len {
+            return Err(WireError::Protocol);
+        }
+        if s != trusted { return Err(WireError::Range); }
+        Ok(Some(s))
+    }
+
     pub fn format(self) -> (&'static str, usize) {
         (self.pixels.label, self.stride)
     }
@@ -309,7 +380,7 @@ impl Screen {
         let (x,y,s) = self.boot_origin();
         self.rect(x,y,288*s,28*s,0x17263b);
         self.line(x+6*s,y+3*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00053"));
+        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00054"));
         let (bg,fg,label) = match status {
             "ready" => (0x203f39,MINT,"BOOT READY"),
             "degraded" => (0x493717,0xffcf78,"CHECK WARNINGS"),
@@ -435,7 +506,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00053"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00054"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
@@ -636,6 +707,36 @@ mod tests {
             masks: [0xf800, 0x7e0, 31, 0],
         }
     }
+    #[test]
+    fn framebuffer_wire_roundtrip_and_rejection() {
+        let mut v = vec![0_u32;323*200];
+        let base = v.as_mut_ptr() as usize;
+        assert_eq!(Screen::decode_wire(&[0;WIRE_BYTES],None), Ok(None));
+        let mut mask32 = mode(2);
+        mask32.masks = [0x3ff00000,0xffc00,1023,0xc0000000];
+        for i in [mode(0),mode(1),mode(2),mask32] {
+            let s = unsafe { Screen::from_mode(base,323*200*4,&i) }.unwrap();
+            let wire = Screen::encode_wire(Some(s));
+            assert_eq!(Screen::decode_wire(&wire,Some(s)),Ok(Some(s)));
+            assert_eq!(Screen::decode_wire(&wire,None),Err(WireError::Range));
+            assert_eq!(Screen::decode_wire(&[0;WIRE_BYTES],Some(s)),Err(WireError::Range));
+            assert_eq!(Screen::decode_wire(&wire[..63],Some(s)),Err(WireError::Layout));
+            let mut bad = wire;
+            bad[24] ^= 1;
+            assert_eq!(Screen::decode_wire(&bad,Some(s)),Err(WireError::Integrity));
+            for offset in [8,16,24,28,32,36,40,52,60] {
+                let mut bad = wire;
+                bad[offset] ^= 1;
+                let checksum = wire_checksum(&bad[..56]);
+                bad[56..60].copy_from_slice(&checksum.to_le_bytes());
+                assert!(Screen::decode_wire(&bad,Some(s)).is_err(), "offset {}", offset);
+            }
+        }
+        let mut absent = [0;WIRE_BYTES];
+        absent[63]=1;
+        assert_eq!(Screen::decode_wire(&absent,None),Err(WireError::Protocol));
+    }
+
     #[test]
     fn channel_order() {
         for (f, want) in [(0, 0x563412), (1, 0x123456)] {

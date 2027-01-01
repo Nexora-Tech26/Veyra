@@ -170,13 +170,16 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
                     stop()
                 }
             };
+            wire[boot::FRAMEBUFFER_OFFSET..].copy_from_slice(&screen::Screen::encode_wire(DISPLAY));
             // Negative CI image only: corrupt ABI version after successful exit.
             if cfg!(feature = "test-handoff") { wire[8] ^= 1; }
             // Separate negative image: aligned but incorrect backing address.
             if cfg!(feature = "test-address") { wire[48..56].copy_from_slice(&(addr+8).to_le_bytes()); }
             // Corrupt a firmware revision byte in the isolated CI image.
             if cfg!(feature = "test-firmware") { wire[boot::FIRMWARE_OFFSET] ^= 1; }
-            kernel(wire,DISPLAY);
+            // Corrupt width without updating the checksum in the isolated CI image.
+            if cfg!(feature = "test-framebuffer") { wire[boot::FRAMEBUFFER_OFFSET+24] ^= 1; }
+            kernel(wire);
         }
         log(
             Warn,
@@ -195,7 +198,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     stop()
 }
 
-unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE], framebuffer: Option<screen::Screen>) -> ! {
+unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE]) -> ! {
     // Start measuring immediately on entry to the kernel, following ExitBootServices.
     let has_tsc = core::arch::x86_64::__cpuid(1).edx & (1 << 4) != 0;
     let sample = || has_tsc.then(ticks);
@@ -205,6 +208,17 @@ unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE], framebuffer: Option<screen::Scre
     // and is no longer writable by firmware after successful exit. Trust only
     // this local storage, not an address supplied by the handoff header.
     let backing = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),boot::CAPACITY);
+    // Retain the same-image GOP capture as the trust anchor for the wire range.
+    let framebuffer = match screen::Screen::decode_wire(&wire[boot::FRAMEBUFFER_OFFSET..],DISPLAY) {
+        Ok(s) => s,
+        Err(e) => {
+            log(Error,"handoff",format_args!("Rejected framebuffer: {:?}",e));
+            if let Some(s) = DISPLAY { s.error("HANDOFF ABI ERROR"); }
+            serial(b"VEYRA_BOOT_ERROR HANDOFF_ABI\r\n");
+            stop()
+        }
+    };
+    DISPLAY = framebuffer;
     let info = match boot::BootInfo::from_wire(&wire,backing,framebuffer) {
         Ok(info) => info,
         Err(e) => {
@@ -219,7 +233,14 @@ unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE], framebuffer: Option<screen::Scre
     let fw=&info.firmware;
     log(Info,"handoff",format_args!("firmware_wire=ok bytes={} vendor_bytes={} revision={:#010x} tables={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
         boot::FIRMWARE_BYTES,fw.vendor_len(),fw.revision,fw.tables,fw.system.acpi.0,fw.system.acpi.1,fw.system.smbios.0,fw.system.smbios.1));
-    if let Some(s) = info.framebuffer { s.draw_progress(0,"Starting kernel"); }
+    if let Some(s) = info.framebuffer {
+        let (w,h,pitch,len)=s.geometry();
+        let (format,_)=s.format();
+        log(Info,"handoff",format_args!("framebuffer_wire=ok bytes={} width={} height={} pitch={} format={} used_bytes={}",screen::WIRE_BYTES,w,h,pitch,format,len));
+        s.draw_progress(0,"Starting kernel");
+    } else {
+        log(Info,"handoff",format_args!("framebuffer_wire=ok absent"));
+    }
     log(Info,"progress",format_args!("completed=0/7 stage=Start"));
     let advance = |progress: &mut init::Progress, stage: Stage, label: &str| {
         progress.advance(stage, sample()).unwrap();
@@ -669,7 +690,7 @@ unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE], framebuffer: Option<screen::Scre
         master == 255 && slave == 255));
     log(Info,"startup",format_args!("milestone=2 status={} stages={}/7 memory={} mappings={}/2 pic_masked={} display={} exit_attempt={} free_pages={}",
         report.status(),report.completed,report.memory_ok,report.mapped,report.pic_masked,report.display,report.exit_attempt,report.free_pages));
-    serial(b"\r\nVEYRA_PART00053_READY\r\n");
+    serial(b"\r\nVEYRA_PART00054_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
