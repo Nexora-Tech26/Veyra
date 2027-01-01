@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00070_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00070_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00071_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00071_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00070_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00071_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00070_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00071_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00070_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00071_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -629,3 +629,105 @@ else:
     expected_mask=0
 assert int(types,16)==expected_mask
 assert log.index("[handoff] framebuffer_wire=ok") < log.index("[handoff] gop_capture") < log.index("[audit] census=ok") < log.index("[fbmap] span") < log.index("[fbmap] ownership=ok") < log.index("[fbmap] cache ") < log.index("[fbmap] coverage=ok") < log.index("[pmm] regions=")
+
+# Reconstruct the architectural MTRR snapshot and independently classify
+# each complete inherited leaf, including its non-framebuffer tail.
+support=re.findall(r"\[mtrr\] support=(true|false) physical_bits=(\d+) vendor=([0-9a-f]{24}) bsp_only=true",log)
+assert len(support)==1 and support[0][:2]==(hasmtrr,str(width))
+summary=re.findall(r"\[mtrr\] framebuffer=checked pages=(\d+) leaves=(\d+) uc=(\d+) wc=(\d+) wt=(\d+) wp=(\d+) wb=(\d+) unresolved=(\d+) candidate_selector=(\d+) candidate_type=(\d+) model=architectural-subset bsp_only=true cr3_before=(0x[0-9a-f]+) cr3_after=(0x[0-9a-f]+) applied=false",log)
+assert len(summary)==1
+raw_rows=re.findall(r"\[mtrr\] msr index=(0x[0-9a-f]+) value=(0x[0-9a-f]+)",log)
+raw_regs={int(i,16):int(v,16) for i,v in raw_rows}
+assert len(raw_regs)==len(raw_rows),raw_rows
+leaf_rows=re.findall(r"\[mtrr\] leaf start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) size=(\d+) used_pages=(\d+) selector=(\d+) mtrr_type=(\d+) pat_type=(\d+) effective_type=(\d+)",log)
+totals={t:0 for t in (0,1,4,5,6,255)}
+active_selectors=set()
+if hasmtrr=="true":
+    capability=raw_regs[0xfe]
+    default=raw_regs[0x2ff]
+    var_count=capability&255
+    assert var_count<=40
+    fixed_cap=bool(capability&0x100)
+    wc_cap=bool(capability&0x400)
+    fixed_on=bool(default&0x400)
+    enabled=bool(default&0x800)
+    def_type=default&255
+    allowed={0,4,5,6}|({1} if wc_cap else set())
+    assert default&~0xcff==0 and def_type in allowed and (not fixed_on or fixed_cap)
+    fixed_msrs=[0x250,0x258,0x259,*range(0x268,0x270)] if fixed_cap else []
+    assert list(raw_regs)==[0xfe,0x2ff,*fixed_msrs,*range(0x200,0x200+2*var_count)]
+    fixed_values=[]
+    if fixed_cap:
+        # Expand fixed regions into explicit address intervals, independent
+        # of the guest's bit-indexing routine.
+        for i,k in enumerate(fixed_msrs):
+            base,step=(0,65536) if i==0 else ((0x80000+(i-1)*0x20000,16384) if i<3 else (0xc0000+(i-3)*0x8000,4096))
+            for j,t in enumerate(raw_regs[k].to_bytes(8,"little")):
+                if enabled and fixed_on: assert t in allowed
+                fixed_values.append((base+j*step,base+(j+1)*step,t))
+    vars=[]
+    limit=1<<width
+    addr_mask=(limit-1)&~4095
+    for i in range(var_count):
+        b,m=(raw_regs[0x200+2*i+j] for j in (0,1))
+        if not m&0x800: continue
+        assert b&~(addr_mask|255)==0 and m&~(addr_mask|0x800)==0
+        start=b&addr_mask
+        length=limit-(m&addr_mask)
+        assert length>=4096 and length&(length-1)==0 and start%length==0 and start+length<=limit
+        typ=b&255
+        assert typ in allowed
+        vars.append((start,start+length,typ))
+    actual_vars=[tuple(int(v,0) for v in x) for x in re.findall(r"\[mtrr\] variable start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) type=(\d+)",log)]
+    assert actual_vars==vars
+    def tf(x):return str(x).lower()
+    expected=f"[mtrr] snapshot=ok cap={capability:#x} default_raw={default:#x} enabled={tf(enabled)} fixed_supported={tf(fixed_cap)} fixed_enabled={tf(fixed_on)} wc_supported={tf(wc_cap)} default_type={def_type} variable_count={var_count} valid_count={len(vars)}"
+    assert log.count(expected)==1
+    def mtrr_at(a):
+        if not enabled:return 0
+        if fixed_on and a<0x100000:
+            return next(t for b,e,t in fixed_values if b<=a<e)
+        found={t for b,e,t in vars if b<=a<e}
+        if not found:return def_type
+        if 0 in found:return 0
+        if len(found)==1:return next(iter(found))
+        return 4 if found=={4,6} else 255
+    cursor=fbase
+    selector_counts=[0]*8
+    leaf_size_counts={4096:0,0x200000:0,0x40000000:0}
+    assert leaf_rows
+    for row in leaf_rows:
+        a,b,sz,n,sel,mt,pt,eff=(int(v,0) for v in row)
+        assert sz in leaf_size_counts and a%sz==0 and a+sz==b<=limit and a<=cursor<b and a==cursor&~(sz-1)
+        next_cursor=min(fpageend,b)
+        assert 0<n==(next_cursor-cursor)//4096
+        cursor=next_cursor
+        assert sel in range(8)
+        selector_counts[sel]+=n
+        active_selectors.add(sel)
+        leaf_size_counts[sz]+=n
+        boundaries={a}|{x for s,e,t in (vars+fixed_values if fixed_on else vars) for x in (s,e) if a<x<b}
+        resolved={mtrr_at(x) for x in boundaries}
+        expected_mt=255 if 255 in resolved else 254 if len(resolved)>1 else next(iter(resolved))
+        expected_pt=pats[sel] if haspat=="true" else 255
+        expected_eff=255
+        if cd==nw=="false" and expected_mt in allowed and expected_pt!=255:
+            if expected_pt==6: expected_eff=expected_mt
+            elif expected_pt==expected_mt or (expected_mt==6 and expected_pt in (1,4,5)):expected_eff=expected_pt
+        assert (mt,pt,eff)==(expected_mt,expected_pt,expected_eff),row
+        totals[eff]+=n
+    assert cursor==fpageend and selector_counts==selectors
+    assert list(leaf_size_counts.values())==[int(l4),int(l2),int(l1)]
+else:
+    assert not raw_rows and not leaf_rows and "[mtrr] snapshot=ok" not in log
+    totals[255]=fpages
+candidate_sel=candidate_ty=255
+if len(active_selectors)==1 and totals[0]==fpages:
+    candidate_sel,candidate_ty=next(iter(active_selectors)),0
+elif len(active_selectors)==1 and totals[1]==fpages:
+    candidate_sel,candidate_ty=next(iter(active_selectors)),1
+expected_summary=(fpages,len(leaf_rows),*(totals[x] for x in (0,1,4,5,6,255)),candidate_sel,candidate_ty,cr3,cr3)
+assert tuple(int(x,0) for x in summary[0])==expected_summary
+assert sum(totals.values())==fpages
+assert "[mtrr] inject" not in log
+assert log.index("[fbmap] coverage=ok") < log.index("[mtrr] support=") < log.index("[mtrr] framebuffer=checked") < log.index("[pmm] regions=")

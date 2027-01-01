@@ -13,6 +13,7 @@ mod arena;
 mod fresh;
 mod audit;
 mod fbmap;
+mod mtrr;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -878,6 +879,74 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         let q=cov.selectors;
         log(Info,"fbmap",format_args!("coverage=ok pages={} leaf4k={} leaf2m={} leaf1g={} selectors={},{},{},{},{},{},{},{} pat_types={:#04x} identity=true supervisor_rw=true target=rw-nx-supervisor cache_pending=true cr3_before={:#x} cr3_after={:#x} applied=false",
             fb.pages(),cov.leaf4k,cov.leaf2m,cov.leaf1g,q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7],cov.pat_types,cr3,fb_cr3));
+        // Inventory MTRRs on the BSP; no write, cache flush or address-space
+        // change. Preserve the inherited PAT selector when evaluating a
+        // candidate. Actual transition, alias and AP checks remain separate.
+        let mut tally=mtrr::Tally::default();
+        let cd=cr0&(1<<30)!=0;
+        let nw=cr0&(1<<29)!=0;
+        let cpu=core::arch::x86_64::__cpuid(0);
+        log(Info,"mtrr",format_args!("support={} physical_bits={} vendor={:08x}{:08x}{:08x} bsp_only=true",
+            mtrr_supported,format.bits(),cpu.ebx,cpu.edx,cpu.ecx));
+        if mtrr_supported {
+            let snap=mtrr::Snapshot::capture(format.bits(),|index|{
+                let (lo,hi):(u32,u32);
+                asm!("rdmsr",in("ecx")index,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
+                let actual=((hi as u64)<<32)|lo as u64;
+                log(Info,"mtrr",format_args!("msr index={:#x} value={:#018x}",index,actual));
+                let value=if cfg!(feature="test-mtrr-default")&&index==mtrr::DEFAULT{
+                    actual|0x100
+                }else if cfg!(feature="test-mtrr-mask")&&index==0x201{
+                    // Force a valid pair with a forbidden mask bit; the
+                    // actual MSR is never changed.
+                    actual|0xa00
+                }else{actual};
+                if value!=actual{log(Info,"mtrr",format_args!("inject index={:#x} value={:#018x}",index,value));}
+                Some(value)
+            }).unwrap_or_else(|e|mtrr_error(e));
+            log(Info,"mtrr",format_args!("snapshot=ok cap={:#x} default_raw={:#x} enabled={} fixed_supported={} fixed_enabled={} wc_supported={} default_type={} variable_count={} valid_count={}",
+                snap.cap,snap.default_raw,snap.enabled,snap.cap&(1<<8)!=0,snap.fixed_enabled,snap.cap&(1<<10)!=0,
+                snap.default_type,snap.variable_count,snap.valid_count));
+            for v in snap.variables(){
+                log(Info,"mtrr",format_args!("variable start={:#x} end={:#x} type={}",v.start,v.end,v.kind));
+            }
+            // Sweep full inherited leaves (including portions outside the
+            // used framebuffer) before classifying each intersecting page.
+            let mut va=fb.page_start;
+            let mut cache_selectors=[0u64;8];
+            while va<fb.page_end{
+                let d=paging::translate_detail(cr3,five,va,read_entry).unwrap_or_else(||fbmap_error(fbmap::Error::Missing(va)));
+                let m=d.mapping;
+                if m.physical!=va||!matches!(m.size,4096|0x20_0000|0x4000_0000)||d.selector>=8{
+                    mtrr_error(mtrr::Error::Range);
+                }
+                let start=va&!(m.size-1);
+                let end=start.checked_add(m.size).unwrap_or_else(||mtrr_error(mtrr::Error::Range));
+                let next=fb.page_end.min(end);
+                let pages=(next-va)/4096;
+                let typ=snap.uniform(start,end).unwrap_or_else(|e|mtrr_error(e));
+                let pt=pat.map(|p|p.types[d.selector as usize]);
+                let effective=mtrr::effective(typ,pt,cd,nw);
+                tally.observe(d.selector,pages,effective);
+                cache_selectors[d.selector as usize]+=pages;
+                log(Info,"mtrr",format_args!("leaf start={:#x} end={:#x} size={} used_pages={} selector={} mtrr_type={} pat_type={} effective_type={}",
+                    start,end,m.size,pages,d.selector,typ.code(),pt.unwrap_or(255),effective.unwrap_or(255)));
+                va=next;
+            }
+            if cache_selectors!=cov.selectors||tally.counts.iter().sum::<u64>()+tally.unresolved!=fb.pages(){
+                mtrr_error(mtrr::Error::Range);
+            }
+        }else{
+            // No MTRR capability: do not touch architectural MTRR MSRs.
+            tally.unresolved=fb.pages();
+        }
+        let (candidate_selector,candidate_type)=tally.candidate().unwrap_or((255,255));
+        let cache_cr3:u64;
+        asm!("mov {}, cr3",out(reg)cache_cr3,options(nomem,nostack,preserves_flags));
+        if cache_cr3!=cr3{fbmap_error(fbmap::Error::ActiveRootChanged);}
+        log(Info,"mtrr",format_args!("framebuffer=checked pages={} leaves={} uc={} wc={} wt={} wp={} wb={} unresolved={} candidate_selector={} candidate_type={} model=architectural-subset bsp_only=true cr3_before={:#x} cr3_after={:#x} applied=false",
+            fb.pages(),tally.leaves,tally.counts[0],tally.counts[1],tally.counts[4],tally.counts[5],tally.counts[6],tally.unresolved,
+            candidate_selector,candidate_type,cr3,cache_cr3));
     }else{
         log(Info,"fbmap",format_args!("absent=true applied=false"));
     }
@@ -1093,9 +1162,15 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00070_READY\r\n");
+    serial(b"\r\nVEYRA_PART00071_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn mtrr_error(e:mtrr::Error)->! {
+    log(Error,"mtrr",format_args!("Rejected MTRR inventory: {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR MTRR_INVENTORY\r\n");
     stop()
 }
 
