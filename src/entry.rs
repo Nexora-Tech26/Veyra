@@ -62,48 +62,48 @@ mod tests {
     use super::*;
     #[test]
     fn exact_entry_contract() {
-        let s=Storage::<240>::new();
+        let s=Storage::<272>::new();
         let data=core::array::from_fn(|i|i as u8);
         let addr=s.publish(data).unwrap();
         assert_eq!(addr%ALIGN,0);
-        assert_eq!(s.extent(),(addr,256));
-        assert_eq!(s.receive(addr,240,ABI),Ok(data));
-        assert_eq!(s.receive(addr,240,ABI),Err(Error::State));
+        assert_eq!(s.extent(),(addr,288));
+        assert_eq!(s.receive(addr,272,ABI),Ok(data));
+        assert_eq!(s.receive(addr,272,ABI),Err(Error::State));
         assert_eq!(s.publish(data),Err(Error::State));
     }
     #[test]
     fn rejects_invalid_entry_args_without_consumption() {
-        let s=Storage::<240>::new();
-        let addr=s.publish([0x42;240]).unwrap();
+        let s=Storage::<272>::new();
+        let addr=s.publish([0x42;272]).unwrap();
         for version in [0,2,u64::MAX] {
-            assert_eq!(s.receive(addr,240,version),Err(Error::Protocol));
+            assert_eq!(s.receive(addr,272,version),Err(Error::Protocol));
         }
-        for size in [0,239,241,u64::MAX] {
+        for size in [0,271,273,u64::MAX] {
             assert_eq!(s.receive(addr,size,ABI),Err(Error::Layout));
         }
         for address in [0,addr+1,addr+16,u64::MAX-15] {
-            assert_eq!(s.receive(address,240,ABI),Err(Error::Range));
+            assert_eq!(s.receive(address,272,ABI),Err(Error::Range));
         }
-        assert_eq!(s.receive(addr,240,ABI),Ok([0x42;240]));
+        assert_eq!(s.receive(addr,272,ABI),Ok([0x42;272]));
     }
     #[test]
     fn cannot_receive_unpublished_or_publish_twice() {
-        let s=Storage::<240>::new();
-        assert_eq!(s.receive(s.address(),240,ABI),Err(Error::State));
-        let addr=s.publish([1;240]).unwrap();
-        assert_eq!(s.publish([2;240]),Err(Error::State));
-        assert_eq!(s.receive(addr,240,ABI),Ok([1;240]));
+        let s=Storage::<272>::new();
+        assert_eq!(s.receive(s.address(),272,ABI),Err(Error::State));
+        let addr=s.publish([1;272]).unwrap();
+        assert_eq!(s.publish([2;272]),Err(Error::State));
+        assert_eq!(s.receive(addr,272,ABI),Ok([1;272]));
     }
     #[test]
     fn only_one_concurrent_receiver() {
-        let s=Storage::<240>::new();
-        let addr=s.publish([0x55;240]).unwrap();
+        let s=Storage::<272>::new();
+        let addr=s.publish([0x55;272]).unwrap();
         let (a,b)=std::thread::scope(|scope| {
-            let a=scope.spawn(|| s.receive(addr,240,ABI));
-            let b=scope.spawn(|| s.receive(addr,240,ABI));
+            let a=scope.spawn(|| s.receive(addr,272,ABI));
+            let b=scope.spawn(|| s.receive(addr,272,ABI));
             (a.join().unwrap(),b.join().unwrap())
         });
-        assert!((a==Ok([0x55;240]) && b==Err(Error::State)) ||
-                (b==Ok([0x55;240]) && a==Err(Error::State)));
+        assert!((a==Ok([0x55;272]) && b==Err(Error::State)) ||
+                (b==Ok([0x55;272]) && a==Err(Error::State)));
     }
 }

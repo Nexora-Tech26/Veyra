@@ -1,9 +1,13 @@
 //! UEFI firmware-facing loader. No firmware services are used after exit.
-use crate::{boot, entry, HANDOFF, screen, DISPLAY, serial, out, stop, stack, log, Trace, Error, Info, Warn};
+use crate::{boot, image as loaded, entry, HANDOFF, screen, DISPLAY, serial, out, stop, stack, log, Trace, Error, Info, Warn};
 use core::arch::asm;
 
 type Map =
     unsafe extern "efiapi" fn(&mut usize, *mut u64, &mut usize, &mut usize, &mut u32) -> usize;
+type HandleProtocol = unsafe extern "efiapi" fn(usize, *const Guid, *mut *const usize) -> usize;
+#[repr(C,align(4))]
+struct Guid([u8;16]);
+const LOADED_IMAGE: Guid = Guid([0xa1,0x31,0x1b,0x5b,0x62,0x95,0xd2,0x11,0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b]);
 type Exit = unsafe extern "efiapi" fn(usize, usize) -> usize;
 pub(crate) static mut BUFFER: [u64; boot::CAPACITY / 8] = [0; boot::CAPACITY / 8];
 
@@ -49,10 +53,29 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     }
     let services = *table.add(96 / 8) as *const usize;
     check_header(services, true);
-    if image == 0 || [56, 232, 320].iter().any(|offset| *services.add(*offset / 8) == 0) {
+    if image == 0 || [56, 152, 232, 320].iter().any(|offset| *services.add(*offset / 8) == 0) {
         serial(b"VEYRA_BOOT_ERROR EFI_SERVICES\r\n");
         stop()
     }
+    // EFI_LOADED_IMAGE_PROTOCOL x64, obtained from the live image handle.
+    // Copy only scalars, never retain firmware-owned interface pointers.
+    let handle: HandleProtocol = core::mem::transmute(*services.add(152/8));
+    let mut interface: *const usize = core::ptr::null();
+    let status=handle(image,&LOADED_IMAGE,&mut interface);
+    if status!=0 || interface.is_null() || !interface.is_aligned() {
+        log(Error,"image",format_args!("HandleProtocol failed status={:#x}",status));
+        image_error(loaded::Error::Protocol);
+    }
+    let raw=interface.cast::<u8>();
+    let extent=loaded::Image::new(
+        raw.add(64).cast::<u64>().read(),raw.add(72).cast::<u64>().read(),
+        raw.cast::<u32>().read(),raw.add(80).cast::<u32>().read(),raw.add(84).cast::<u32>().read())
+        .unwrap_or_else(|e|image_error(e));
+    if !extent.contains(efi_main as *const () as u64,1) ||
+       !extent.contains(crate::velix_entry as *const () as u64,1) {
+        image_error(loaded::Error::OutsideImage)
+    }
+    log(Info,"image",format_args!("captured base={:#x} bytes={} code_type=1 data_type=2 protocol=0x1000",extent.base(),extent.bytes()));
     DISPLAY = screen::locate(services);
     let map: Map = core::mem::transmute(*services.add(56 / 8));
     let exit: Exit = core::mem::transmute(*services.add(232 / 8));
@@ -88,6 +111,10 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),size);
             boot::map_checksum(bytes)
         };
+        let bytes=core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),size);
+        if let Err(e)=extent.check_retained(|base,bytes_n|boot::check_retained_map(bytes,stride,version,base,bytes_n).is_ok()) {
+            image_error(e)
+        }
         // Isolated CI image: exercise the real firmware's stale-key rejection.
         if cfg!(feature = "test-retry") && attempt == 1 { key ^= 1; }
         let result = exit(image, key);
@@ -105,7 +132,9 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
                     stop()
                 }
             };
-            wire[boot::FRAMEBUFFER_OFFSET..].copy_from_slice(&screen::Screen::encode_wire(DISPLAY));
+            wire[boot::FRAMEBUFFER_OFFSET..boot::IMAGE_OFFSET].copy_from_slice(&screen::Screen::encode_wire(DISPLAY));
+            wire[boot::IMAGE_OFFSET..].copy_from_slice(&extent.encode());
+            if cfg!(feature="test-image-wire") { wire[boot::IMAGE_OFFSET]^=1; }
             // Negative CI image only: corrupt ABI version after successful exit.
             if cfg!(feature = "test-handoff") { wire[8] ^= 1; }
             // Separate negative image: aligned but incorrect backing address.
@@ -166,5 +195,11 @@ fn stack_error(e:stack::Error) -> ! {
     log(Error,"stack",format_args!("Rejected stack: {:?}",e));
     if let Some(s)=unsafe { DISPLAY } { s.error("KERNEL STACK ERROR"); }
     serial(b"VEYRA_BOOT_ERROR STACK_ABI\r\n");
+    stop()
+}
+
+fn image_error(e:loaded::Error)->! {
+    log(Error,"image",format_args!("Rejected loaded image: {:?}",e));
+    serial(b"VEYRA_BOOT_ERROR BOOT_IMAGE\r\n");
     stop()
 }

@@ -1,15 +1,15 @@
-# Velix loader handoff ABI v4 (Part 00058)
+# Velix loader handoff ABI v5 (Part 00059)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
 All integers are unsigned little-endian, offsets are byte offsets, and the
-header is exactly 240 bytes. There is no Rust/C struct layout dependency.
+header is exactly 272 bytes. There is no Rust/C struct layout dependency.
 
 | Offset | Size | Meaning |
 |---:|---:|---|
 | 0 | 8 | ASCII VELIXHOF |
-| 8 | 2 | ABI version = 4 |
-| 10 | 2 | Header bytes = 240 |
+| 8 | 2 | ABI version = 5 |
+| 10 | 2 | Header bytes = 272 |
 | 12 | 4 | Flags = 1 (bit 0: ExitBootServices succeeded; other bits zero) |
 | 16 | 4 | Memory-map bytes, nonzero and at most 128 KiB |
 | 20 | 4 | EFI descriptor stride, at least 40, multiple of 8 |
@@ -46,6 +46,12 @@ header is exactly 240 bytes. There is no Rust/C struct layout dependency.
 | 228 | 4 | Reserved, must be zero |
 | 232 | 4 | FNV-1a checksum of bytes 176–231 inclusive if present |
 | 236 | 4 | Reserved, must be zero |
+| 240 | 8 | Loaded image base, 4 KiB aligned |
+| 248 | 8 | Exact image bytes |
+| 256 | 4 | Loaded Image Protocol revision 0x1000 |
+| 260 | 4 | Image code type = EfiLoaderCode (1) |
+| 264 | 4 | Image data type = EfiLoaderData (2) |
+| 268 | 4 | FNV-1a checksum of bytes 240–267 inclusive |
 
 The decoder rejects incorrect length, signatures, versions, flags, reserved
 bits, invalid revisions and attempt counts. The map byte count must be an
@@ -77,7 +83,7 @@ For now storage remains static inside the EFI image (128 KiB). The kernel constr
 a slice only from the known local buffer, never from wire-provided addresses.
 This does not establish a general external-loader pointer contract or prove
 identity mapping independently. The checksum is an accidental corruption
-check, not cryptographic authentication. ABI v1 through v3 are historical and are rejected by this decoder.
+check, not cryptographic authentication. ABI v1 through v4 are historical and are rejected by this decoder.
 
 CI covers exact offsets, malformed versions/flags/lengths/checksums, capacity,
 null/misaligned/overflowing/mismatched addresses and loader coverage gaps or
@@ -89,15 +95,15 @@ are absent from the published ISO.
 ## Kernel entry ABI v1 (Part 00055)
 
 The EFI loader implementation lives in `src/loader.rs`. After a successful
-ExitBootServices, it clears IF and DF and publishes the 240-byte packet into
+ExitBootServices, it clears IF and DF and publishes the packet (272 bytes as of Part 59) into
 16-byte-aligned static storage, then calls the non-returning, named
 `velix_entry` function with explicit AMD64 Microsoft x64 ("win64") ABI:
 
 | Register | Type | Meaning |
 |---|---|---|
 | RCX | u64 | Identity-mapped address of the published packet |
-| RDX | u64 | Packet byte count, exactly 240 |
-| R8 | u64 | Entry protocol version, exactly 1 (independent of wire ABI v4) |
+| RDX | u64 | Packet byte count, exactly 272 |
+| R8 | u64 | Entry protocol version, exactly 1 (independent of wire ABI v5) |
 
 The caller follows the Win64 stack alignment and shadow-space convention.
 The storage state transitions once from empty to writing to ready to
@@ -153,7 +159,7 @@ objects may share a physical page without aliasing bytes.
 | Resource | Bytes | Alignment |
 |---|---:|---:|
 | Final memory map backing (full capacity) | 131072 | 8 |
-| One-shot entry slot (including state and padding) | 256 | 16 |
+| One-shot entry slot (including state and padding; 288 as of Part 59) | 256 | 16 |
 | BSP stack including canary | 262144 | 4096 |
 | Early heap storage | 65536 | 4096 |
 | Double-fault emergency stack | 16384 | 16 |
@@ -168,7 +174,7 @@ The inventory is validated after stack entry and fatal handler installation,
 but before normal progress or either allocator. Once BootInfo validates the
 map and builds the conventional free plan, every free page range must be
 properly aligned and disjoint from every registered byte extent. No frame or
-heap allocation is attempted on failure. The byte total is 479632, not yet
+heap allocation is attempted on failure. The Part 57 byte total is 479632 (479664 as of Part 59), not yet
 a deduplicated page count.
 
 The CI-only `--test-resource-overlap` image aliases heap metadata with the
@@ -193,7 +199,7 @@ Every merged range is independently checked for full LoaderCode/LoaderData
 coverage. Reported counts distinguish unique pages from duplicate page
 claims (sum of individual rounded page counts minus union page count; not
 the number of distinct shared pages). Slack equals union size minus the
-479632 exact object bytes. The entire candidate free-frame plan is checked
+479632 exact object bytes in Part 58 (479664 as of Part 59). The entire candidate free-frame plan is checked
 against the merged reservations, in addition to the earlier byte registry.
 The first allocated pair must not lie in the reservation inventory, and
 the recycling API must reject a real reserved page without modifying its
@@ -206,3 +212,26 @@ page inventory gate, proving rejection before physical or heap allocation;
 the map and real free plan are not mutated. The normal ISO has no injection.
 No EFI pages are reclaimed, no page permissions are changed, and there is
 still no complete loaded-image extent in the registry.
+
+## Loaded image reservation (Part 00059)
+
+Entry ABI v1 remains unchanged. Wire ABI v5 adds a 32-byte image record after
+the unchanged 64-byte framebuffer record. The retained entry slot is now
+288 bytes including state and padding. The loader calls HandleProtocol for
+EFI_LOADED_IMAGE_PROTOCOL on its own image handle, checks the status and
+interface alignment, then copies scalar fields before any final map
+request. The protocol is firmware-owned and assumed readable; no pointer
+to it survives exit. Only revision 0x1000 and loader code/data types are
+accepted. Exact byte containment and outward 4 KiB rounding reject address
+overflow. Before exit and after decoding, the complete rounded interval
+must be covered by LoaderCode/LoaderData. Both entry function addresses
+and all eight exact static resource extents must lie inside the exact
+image interval; their rounded page union must be a subset of its pages.
+The full interval independently rejects any free-plan overlap and the
+frame recycler rejects its base page without changing counters. Counts
+for the object union and the additional image pages are kept separate to
+avoid double counting. CI checks the reported bytes against the generated
+PE SizeOfImage and tests both wire corruption and a false free claim at
+the image base. No wire address is dereferenced. This is still a
+same-image handoff, not a PE loader, a separate kernel executable, or
+hardware page protection.

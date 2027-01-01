@@ -215,12 +215,13 @@ pub struct BootInfo<'a, F> {
     pub descriptor_version: u32,
 }
 
-// Wire ABI v4: firmware and framebuffer snapshots occupy fixed subranges.
-pub const HANDOFF_ABI: u16 = 4;
-pub const HANDOFF_SIZE: usize = 240;
+// Wire ABI v5: firmware, framebuffer and image snapshots occupy fixed subranges.
+pub const HANDOFF_ABI: u16 = 5;
+pub const HANDOFF_SIZE: usize = 272;
 pub const FIRMWARE_OFFSET: usize = 64;
 pub const FIRMWARE_BYTES: usize = 112;
 pub const FRAMEBUFFER_OFFSET: usize = FIRMWARE_OFFSET + FIRMWARE_BYTES;
+pub const IMAGE_OFFSET: usize = FRAMEBUFFER_OFFSET + 64;
 const HANDOFF_MAGIC: &[u8; 8] = b"VELIXHOF";
 const EXITED_BOOT_SERVICES: u32 = 1;
 const IMAGE_STATIC: u32 = 1; // backing storage retained by the loader image
@@ -554,7 +555,7 @@ mod tests {
         fw.system.record(ACPI2,0x1000);
         fw.system.record(SMBIOS3,0x2000);
         let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144,&fw).unwrap();
-        assert_eq!(&wire[..16], b"VELIXHOF\x04\x00\xf0\x00\x01\x00\x00\x00");
+        assert_eq!(&wire[..16], b"VELIXHOF\x05\x00\x10\x01\x01\x00\x00\x00");
         assert_eq!(&wire[16..28], &[96,0,0,0,48,0,0,0,1,0,0,0]);
         assert_eq!(&wire[32..48], &[0x46,0,2,0,2,0,0,0,2,0,0,0,0,0,0,0]);
         assert_eq!(&wire[48..56], &addr.to_le_bytes());

@@ -5,6 +5,7 @@ mod entry;
 mod loader;
 mod stack;
 mod resources;
+mod image;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -102,7 +103,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     // this local storage, not an address supplied by the handoff header.
     let backing = core::slice::from_raw_parts(core::ptr::addr_of!(loader::BUFFER).cast::<u8>(),boot::CAPACITY);
     // Retain the same-image GOP capture as the trust anchor for the wire range.
-    let framebuffer = match screen::Screen::decode_wire(&wire[boot::FRAMEBUFFER_OFFSET..],DISPLAY) {
+    let framebuffer = match screen::Screen::decode_wire(&wire[boot::FRAMEBUFFER_OFFSET..boot::IMAGE_OFFSET],DISPLAY) {
         Ok(s) => s,
         Err(e) => {
             log(Error,"handoff",format_args!("Rejected framebuffer: {:?}",e));
@@ -121,6 +122,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             stop()
         }
     };
+    let extent=image::Image::decode(&wire[boot::IMAGE_OFFSET..]).unwrap_or_else(|e|image_error(e));
+    if let Err(e)=extent.check_retained(|base,bytes|info.check_retained_range(base,bytes).is_ok()) {
+        image_error(e)
+    }
+    let kernel_ip=velix_entry as *const () as u64;
+    let loader_ip=loader::efi_main as *const () as u64;
+    if !extent.contains(kernel_ip,1) || !extent.contains(loader_ip,1) { image_error(image::Error::OutsideImage); }
     // The image must retain both immutable storage ranges outside of the
     // conventional-memory allocator before any kernel initialization begins.
     if let Err(e) = info.check_retained_range(address,size) {
@@ -164,7 +172,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     for r in reservations.ranges() {
         log(Info,"reservations",format_args!("range start={:#x} end={:#x} pages={}",r.start,r.end,r.pages()));
     }
+    if layout.ranges().iter().any(|r|!extent.contains(r.start,r.bytes()))
+        || reservations.ranges().iter().any(|r|!extent.contains_page(r.start)||r.end>extent.page_end()) {
+        image_error(image::Error::OutsideImage)
+    }
     let protected_pages=reservations.pages();
+    log(Info,"image",format_args!("validated base={:#x} end={:#x} page_end={:#x} bytes={} pages={} object_pages={} additional_pages={} loader_ip={:#x} kernel_ip={:#x} retained=true",
+        extent.base(),extent.end(),extent.page_end(),extent.bytes(),extent.pages(),protected_pages,extent.pages()-protected_pages,loader_ip,kernel_ip));
     log(Info,"reservations",format_args!("merged={} unique_pages={} duplicate_claims={} reserved_bytes={} slack_bytes={} retained=true",
         reservations.ranges().len(),protected_pages,reservations.duplicate_claims(),protected_pages*resources::PAGE,
         protected_pages*resources::PAGE-layout.bytes()));
@@ -292,6 +306,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if let Err(e)=reservations.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_page)) {
         resource_error(e)
     }
+    // Check whole-image pages independently, including executable code and
+    // all data outside the eight registered static objects.
+    let injected_image=cfg!(feature="test-image-free").then_some((extent.base(),extent.base()+image::PAGE));
+    if let Err(e)=extent.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_image)) {
+        image_error(e)
+    }
+    log(Info,"image",format_args!("free_plan=ok pages={}",extent.pages()));
     log(Info,"reservations",format_args!("free_plan=ok protected_pages={}",protected_pages));
     log(Info,"resources",format_args!("free_plan=ok regions={} protected={} bytes={}",memory.plan.regions().len(),layout.ranges().len(),layout.bytes()));
     log(Info, "boot", format_args!("UEFI revision={:#x} exit_attempt={} map_checksum={:#010x} verified",
@@ -496,6 +517,11 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     assert!(reservations.contains_page(first_reserved));
     assert_eq!(frames.free_page(first_reserved),Err(boot::FreeError::Invalid));
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
+    assert!(!extent.contains_page(a) && !extent.contains_page(b));
+    let snapshot=(frames.allocations,frames.releases,frames.remaining);
+    assert_eq!(frames.free_page(extent.base()),Err(boot::FreeError::Invalid));
+    assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
+    log(Info,"image",format_args!("allocated_outside=true image_free=rejected addr={:#x}",extent.base()));
     log(Info,"reservations",format_args!("allocated_outside=true protected_free=rejected addr={:#x}",first_reserved));
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     frames.free_page(a).unwrap();
@@ -669,9 +695,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00058_READY\r\n");
+    serial(b"\r\nVEYRA_PART00059_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn image_error(e:image::Error)->! {
+    log(Error,"image",format_args!("Rejected loaded image: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("BOOT IMAGE ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR BOOT_IMAGE\r\n");
     stop()
 }
 
