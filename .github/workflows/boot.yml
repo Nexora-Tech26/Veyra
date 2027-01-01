@@ -53,15 +53,17 @@ jobs:
       - run: ./boot.sh --test-image-map-alias
       - run: ./boot.sh --test-table-ownership
       - run: ./boot.sh --test-table-free
+      - run: ./boot.sh --test-hierarchy-link
+      - run: ./boot.sh --test-hierarchy-free
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00061-AMD64
+          name: Veyra-Part00062-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00061-AMD64.iso
+            out/Veyra-Part00062-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -88,6 +90,8 @@ jobs:
             out/image-map-alias-rejected.log
             out/table-ownership-rejected.log
             out/table-free-rejected.log
+            out/hierarchy-link-rejected.log
+            out/hierarchy-free-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*

@@ -304,3 +304,148 @@ fn table_inventory_records_real_walks_not_leaf_targets() {
     assert!(t.contains(root_frame(0x1007)));
     assert!(!t.contains(0x10000));
 }
+
+// Census of every present branch reachable from the inherited CR3 root.
+// The bounded recursion descends by level; same-level shared tables are
+// scanned once. Cross-level reuse (including recursive mappings) is not
+// supported by this conservative early-boot validator.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum HierarchyError {
+    Table(TableError),
+    Unreadable(u64),
+    InvalidEntry { table:u64, index:u16, level:u8 },
+    LevelReuse { frame:u64, old:u8, new:u8 },
+    MissingImageFrame(u64),
+    NoExtraFrame,
+}
+impl From<TableError> for HierarchyError {
+    fn from(e:TableError)->Self { Self::Table(e) }
+}
+
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct HierarchyStats {
+    pub slots:u64,
+    pub absent:u64,
+    pub links:u64,
+    pub shared:u64,
+    pub leaf4k:u64,
+    pub leaf2m:u64,
+    pub leaf1g:u64,
+}
+#[derive(Clone,Copy)]
+struct Node { base:u64, level:u8 }
+
+pub struct Hierarchy {
+    tables:TableFrames,
+    // Nodes are in discovery order, unlike the address-sorted inventory.
+    nodes:[Node;TABLE_CAPACITY],
+    pub stats:HierarchyStats,
+}
+impl Hierarchy {
+    pub fn frames(&self)->&[TableFrame] { self.tables.frames() }
+    pub fn contains(&self,base:u64)->bool { self.tables.contains(base) }
+    pub fn level(&self,base:u64)->Option<u8> {
+        self.nodes[..self.frames().len()].iter().find(|n|n.base==base).map(|n|n.level)
+    }
+    pub fn check_free(&self,free:impl IntoIterator<Item=(u64,u64)>)->Result<(),TableError> {
+        self.tables.check_free(free)
+    }
+    fn visit(&mut self,base:u64,level:u8,owned:&mut impl FnMut(u64)->Result<u32,TableError>,
+             read:&mut impl FnMut(u64)->Option<u64>)->Result<(),HierarchyError> {
+        // table_base also rejects zero and physical frames outside the
+        // existing direct-access window. No read occurs before ownership.
+        table_base(base)?;
+        if let Some(old)=self.level(base) {
+            if old!=level { return Err(HierarchyError::LevelReuse{frame:base,old,new:level}); }
+            self.stats.shared+=1;
+            return Ok(());
+        }
+        let count=self.frames().len();
+        let kind=owned(base)?;
+        self.tables.observe(base,kind)?;
+        self.nodes[count]=Node{base,level};
+        for index in 0..512u16 {
+            let addr=base+u64::from(index)*8;
+            let entry=read(addr).ok_or(HierarchyError::Unreadable(addr))?;
+            self.stats.slots+=1;
+            if entry&1==0 { self.stats.absent+=1; continue; }
+            // PT bit 7 is PAT, not a huge-page marker.
+            if level==1 { self.stats.leaf4k+=1; continue; }
+            if entry&128!=0 {
+                let size=1u64<<(12+9*(level-1));
+                if level>3 || (entry&MASK)&(size-1)&!0x1000!=0 {
+                    return Err(HierarchyError::InvalidEntry{table:base,index,level});
+                }
+                if level==2 { self.stats.leaf2m+=1; } else { self.stats.leaf1g+=1; }
+                continue;
+            }
+            self.stats.links+=1;
+            self.visit(entry&MASK,level-1,owned,read)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn scan_hierarchy(cr3:u64,la57:bool,mut owned:impl FnMut(u64)->Result<u32,TableError>,
+                      mut read:impl FnMut(u64)->Option<u64>)->Result<Hierarchy,HierarchyError> {
+    let mut h=Hierarchy{tables:TableFrames::new(),nodes:[Node{base:0,level:0};TABLE_CAPACITY],
+                        stats:HierarchyStats::default()};
+    h.visit(root_frame(cr3),if la57 {5} else {4},&mut owned,&mut read)?;
+    Ok(h)
+}
+
+#[test]
+fn hierarchy_scans_shared_branches_and_counts_leaf_entries() {
+    // Two PML4 slots share one PDPT; PDPT has a 1 GiB leaf and one
+    // branch to a PD with a 2 MiB leaf and one PT with a PAT-marked PTE.
+    let mut reads=0;
+    let h=scan_hierarchy(0x1007,false,|_|Ok(4),|a|{
+        reads+=1;
+        Some(match a { 0x1000|0x1008=>0x2001,0x2000=>0x81,0x2008=>0x3001,
+            0x3000=>0x81,0x3008=>0x4001,0x4000=>0x900081,
+            _=>0 })
+    }).ok().unwrap();
+    assert_eq!(h.frames().len(),4);
+    assert_eq!(reads,2048);
+    assert_eq!(h.stats,HierarchyStats{slots:2048,absent:2041,links:4,shared:1,leaf4k:1,leaf2m:1,leaf1g:1});
+    for (a,l) in [(0x1000,4),(0x2000,3),(0x3000,2),(0x4000,1)] { assert_eq!(h.level(a),Some(l)); }
+    assert!(!h.contains(0x900000));
+    assert_eq!(h.check_free([(0x4000,0x5000)]),Err(TableError::FreeOverlap(0x4000)));
+}
+
+#[test]
+fn hierarchy_handles_five_levels_and_rejects_recursive_reuse() {
+    let h=scan_hierarchy(0x1000,true,|_|Ok(4),|a|Some(match a {
+        0x1000=>0x2001,0x2000=>0x3001,0x3000=>0x4001,0x4000=>0x5001,0x5000=>0x9001,_=>0
+    })).ok().unwrap();
+    assert_eq!(h.frames().len(),5);
+    assert_eq!(h.level(0x1000),Some(5));
+    assert_eq!(h.stats.leaf4k,1);
+    let e=scan_hierarchy(0x1000,false,|_|Ok(4),|a|Some(if a==0x1000 {0x1001} else {0})).err();
+    assert_eq!(e,Some(HierarchyError::LevelReuse{frame:0x1000,old:4,new:3}));
+}
+
+#[test]
+fn hierarchy_rejects_malformed_entries_and_unowned_before_read() {
+    for (entry,level) in [(0x81,4),(0x2001,3)] {
+        let res=scan_hierarchy(0x1000,false,|_|Ok(4),|a|Some(match a {
+            0x1000=>entry,0x2000=>0x2081,_=>0
+        })).err();
+        assert_eq!(res,Some(HierarchyError::InvalidEntry{table:if level==4 {0x1000} else {0x2000},index:0,level}));
+    }
+    let err=scan_hierarchy(0x1000,false,|a|Err(TableError::Unowned{frame:a,kind:7}),|_|panic!("unowned read")).err();
+    assert_eq!(err,Some(HierarchyError::Table(TableError::Unowned{frame:0x1000,kind:7})));
+    assert_eq!(scan_hierarchy(0x1000,false,|_|Ok(4),|_|None).err(),Some(HierarchyError::Unreadable(0x1000)));
+}
+
+#[test]
+fn hierarchy_fails_closed_at_capacity() {
+    // 256 distinct children of one root exceed the 256-frame total limit.
+    let mut reads=0;
+    let err=scan_hierarchy(0x1000,false,|_|Ok(4),|a|{
+        reads+=1;
+        Some(if (0x1000..0x1800).contains(&a) { 0x2000+(a-0x1000)/8*4096 | 1 } else { 0 })
+    }).err();
+    assert_eq!(err,Some(HierarchyError::Table(TableError::Capacity)));
+    assert!(reads<=TABLE_CAPACITY*512);
+}

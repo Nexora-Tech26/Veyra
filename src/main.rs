@@ -529,6 +529,39 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     table_frames.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_table))
         .unwrap_or_else(|e|table_inventory_error(e));
     log(Info,"paging",format_args!("table_free_plan=ok frames={}",table_frames.frames().len()));
+    // Census all present branches, not merely those reached by image
+    // translations. Ownership is checked before any frame is scanned.
+    let hierarchy=paging::scan_hierarchy(cr3,five,
+        |base|paging::table_frame_kind(info.map,info.stride,base),
+        |addr|{
+            let entry=core::ptr::read_volatile(addr as *const u64);
+            // Isolated CI variant changes only the returned value of an
+            // otherwise real read at the last root entry.
+            if cfg!(feature="test-hierarchy-link") && addr==root+4088 { Some(129) } else { Some(entry) }
+        }).unwrap_or_else(|e|hierarchy_error(e));
+    for f in table_frames.frames() {
+        if !hierarchy.frames().contains(f) { hierarchy_error(paging::HierarchyError::MissingImageFrame(f.base)); }
+    }
+    for f in hierarchy.frames() {
+        if extent.contains_page(f.base) { hierarchy_error(paging::TableError::InImage(f.base).into()); }
+        log(Info,"paging",format_args!("hierarchy_frame base={:#x} uefi_type={} level={}",f.base,f.kind,hierarchy.level(f.base).unwrap()));
+    }
+    let hs=hierarchy.stats;
+    let full_count=hierarchy.frames().len();
+    assert_eq!(hs.slots,full_count as u64*512);
+    assert_eq!(hs.links,full_count as u64-1+hs.shared);
+    assert_eq!(hs.slots,hs.absent+hs.links+hs.leaf4k+hs.leaf2m+hs.leaf1g);
+    log(Info,"paging",format_args!("hierarchy root={:#x} frames={} image_frames={} extra={} slots={} absent={} links={} shared={} leaf4k={} leaf2m={} leaf1g={} bytes={} levels={} retained=true",
+        root,full_count,table_frames.frames().len(),full_count-table_frames.frames().len(),hs.slots,hs.absent,hs.links,hs.shared,
+        hs.leaf4k,hs.leaf2m,hs.leaf1g,full_count*4096,levels));
+    let injected_hierarchy=if cfg!(feature="test-hierarchy-free") {
+        let f=hierarchy.frames().iter().find(|f|!table_frames.contains(f.base))
+            .unwrap_or_else(||hierarchy_error(paging::HierarchyError::NoExtraFrame));
+        Some((f.base,f.base+4096))
+    } else { None };
+    hierarchy.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_hierarchy))
+        .unwrap_or_else(|e|hierarchy_error(e.into()));
+    log(Info,"paging",format_args!("hierarchy_free_plan=ok frames={}",full_count));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -549,12 +582,14 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
     assert!(!extent.contains_page(a) && !extent.contains_page(b));
     assert!(!table_frames.contains(a) && !table_frames.contains(b));
+    assert!(!hierarchy.contains(a) && !hierarchy.contains(b));
     let snapshot=(frames.allocations,frames.releases,frames.remaining);
-    for f in table_frames.frames() {
+    for f in hierarchy.frames() {
         assert_eq!(frames.free_page(f.base),Err(boot::FreeError::Invalid));
     }
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
     log(Info,"paging",format_args!("table_allocated_outside=true table_free=rejected frames={}",table_frames.frames().len()));
+    log(Info,"paging",format_args!("hierarchy_allocated_outside=true hierarchy_free=rejected frames={}",full_count));
     let snapshot=(frames.allocations,frames.releases,frames.remaining);
     assert_eq!(frames.free_page(extent.base()),Err(boot::FreeError::Invalid));
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
@@ -732,9 +767,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00061_READY\r\n");
+    serial(b"\r\nVEYRA_PART00062_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn hierarchy_error(e:paging::HierarchyError)->! {
+    log(Error,"paging",format_args!("Rejected page table hierarchy: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PAGE HIERARCHY ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR TABLE_HIERARCHY\r\n");
     stop()
 }
 

@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00061)
+# Velix loader handoff ABI v5 (Part 00062)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -275,3 +275,29 @@ a read, and a conflicting free range before allocation. Only the image
 paths are inventoried; this does not yet traverse the complete hierarchy,
 change CR3 or write PTEs. The existing inherited physical-access
 assumption still applies to the actual volatile table reads.
+
+## Complete inherited hierarchy census (Part 00062)
+
+Wire ABI v5 and entry ABI v1 remain unchanged. After the image translation
+walk and its free-plan gate, a second read-only traversal visits all
+present branches reachable from the masked CR3 root. A frame must be fully
+owned UEFI RAM of type 1 through 6 before any of its 512 entries are read.
+The scanner uses at most 256 distinct frames and four/five recursion levels;
+same-level shared table references increase the shared counter but do not
+rescan a physical table, while cross-level reuse (including recursive
+mappings) is conservatively rejected. Nonpresent entries are ignored. PT
+bit 7 is PAT, not a large-page flag. PD and PDPT leaf alignment is checked
+with the large-page PAT bit excluded; large-page flags at higher levels
+are rejected. Leaf targets are not read or reserved by this census. The
+report counts unique-table slots: absent + links + leaf entries = slots,
+slots = 512 * frames, links = frames - 1 + shared. Image-path frames and
+UEFI types must be a subset of the full inventory. The complete table
+frame set is disjoint from the loaded image and from every candidate free
+region before allocator construction; the actual recycler rejects all
+these frames without changing counters. Negative CI variants substitute
+an illegal present large-page flag at the last root slot or inject a free
+claim on a real table not included in the earlier image-only inventory.
+Neither changes the firmware tables, CR3 or the real free plan. The census
+is bounded and rejects unsupported recursive mappings; it does not yet
+validate every architectural reserved bit or effective access permission,
+or prove the inherited direct physical-address access assumption.
