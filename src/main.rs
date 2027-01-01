@@ -11,6 +11,7 @@ mod protect;
 mod pte;
 mod arena;
 mod fresh;
+mod audit;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -774,6 +775,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     // Walk the actual written arena for every planned page, including
     // nonpresent gaps, rather than trusting the original candidate words.
     let mut actual_digest=pte::Digest::new();
+    let mut actual_present_digest=pte::Digest::new();
     let mut actual_present=0u64;let mut actual_absent=0u64;
     for r in protection.ranges(){
         let permissions=r.policy.leaf_permissions();
@@ -788,6 +790,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
                 _=>fresh_error(fresh::Error::Readback(va)),
             };
             actual_digest.observe(va,word);
+            if word!=0{actual_present_digest.observe(va,word);}
         }
     }
     let stats=fresh.summary().unwrap_or_else(|e|fresh_error(e));
@@ -803,6 +806,38 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         stats.levels[0],stats.levels[1],stats.levels[2],stats.levels[3],stats.levels[4],arena::CAPACITY*arena::WORDS,stats.digest));
     log(Info,"fresh",format_args!("readback=ok present={} absent={} digest={:#018x} cr3_before={:#x} cr3_after={:#x} image_only=true active=false",
         actual_present,actual_absent,actual_digest.value(),cr3,cr3_after));
+    // Independent read-only audit from raw links, without using the
+    // builder's table count, level array, or lookup routines. Test-only
+    // mutations happen *after* the earlier successful builder readback.
+    let candidate_root=fresh.root();
+    #[cfg(feature="test-audit-extra")]
+    {
+        let extra=if header>arena::PAGE {arena::PAGE}else{extent.page_end()};
+        fresh.map_identity(extra,protect::Policy::ReadOnly.leaf_permissions())
+            .unwrap_or_else(|e|fresh_error(e));
+        log(Info,"audit",format_args!("inject extra_va={:#x}",extra));
+    }
+    core::mem::drop(fresh);
+    #[cfg(feature="test-audit-orphan")]
+    {
+        assert!(stats.unused>0);
+        arena.write_word(arena::CAPACITY-1,arena::WORDS-1,1);
+        log(Info,"audit",format_args!("inject orphan_frame={} slot={}",arena::CAPACITY-1,arena::WORDS-1));
+    }
+    let audited=audit::inspect(arena,arena_span,candidate_root,format,depth,protection.ranges())
+        .unwrap_or_else(|e|audit_error(e));
+    if audited.frames!=stats.frames||audited.links!=stats.links||audited.leaves!=actual_present||
+        audited.unused!=stats.unused||audited.levels!=stats.levels||
+        audited.arena_digest!=stats.digest||audited.present_digest!=actual_present_digest.value()||audited.absent!=actual_absent||
+        audited.rx!=planned.rx||audited.ro!=planned.ro||audited.rw!=planned.rw{
+        audit_error(audit::Error::Counts);
+    }
+    let cr3_after_audit:u64;
+    asm!("mov {}, cr3", out(reg) cr3_after_audit, options(nomem,nostack,preserves_flags));
+    if cr3_after_audit!=cr3{audit_error(audit::Error::ActiveRootChanged);}
+    log(Info,"audit",format_args!("census=ok root={:#x} levels={} tables={} links={} leaves={} unused={} zero_slots={} rx={} ro={} rw={} absent={} present_digest={:#018x} arena_digest={:#018x} exact=true raw=true cr3_before={:#x} cr3_after={:#x} active=false",
+        candidate_root,depth,audited.frames,audited.links,audited.leaves,audited.unused,audited.zero_slots,
+        audited.rx,audited.ro,audited.rw,audited.absent,audited.present_digest,audited.arena_digest,cr3,cr3_after_audit));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -1015,9 +1050,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00068_READY\r\n");
+    serial(b"\r\nVEYRA_PART00069_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn audit_error(e:audit::Error)->! {
+    log(Error,"audit",format_args!("Rejected raw hierarchy: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PAGING AUDIT ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR RAW_HIERARCHY\r\n");
     stop()
 }
 

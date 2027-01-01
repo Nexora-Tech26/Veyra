@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00068_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00068_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00069_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00069_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00068_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00069_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00068_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00069_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00068_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00069_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -581,3 +581,11 @@ arena_digest=pte_digest((ab+f*page+i*8,w) for f,ts in enumerate(slots) for i,w i
 assert log.count(f"[fresh] built root={ab:#x} levels={depth} tables={used} links={used-1} leaves={encoded_present} unused={64-used} l1={levels[0]} l2={levels[1]} l3={levels[2]} l4={levels[3]} l5={levels[4]} slots=32768 digest=0x{arena_digest:016x} active=false")==1
 assert log.count(f"[fresh] readback=ok present={encoded_present} absent={np-encoded_present} digest=0x{pte_digest(all_leaves):016x} cr3_before={cr3:#x} cr3_after={cr3:#x} image_only=true active=false")==1
 assert log.index("[arena] empty=ok") < log.index("[fresh] built") < log.index("[fresh] readback=ok") < log.index("[pmm] regions=")
+
+# Independently cross-check the raw census against the reference table words
+# and PE plan. Only present leaves contribute to the ordered census digest.
+present_digest=pte_digest((va,w) for va,w in all_leaves if w)
+zeros=64*512-(used-1)-encoded_present
+audit_line=f"[audit] census=ok root={ab:#x} levels={depth} tables={used} links={used-1} leaves={encoded_present} unused={64-used} zero_slots={zeros} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} absent={np-encoded_present} present_digest=0x{present_digest:016x} arena_digest=0x{arena_digest:016x} exact=true raw=true cr3_before={cr3:#x} cr3_after={cr3:#x} active=false"
+assert log.count(audit_line)==1
+assert log.index("[fresh] readback=ok") < log.index("[audit] census=ok") < log.index("[pmm] regions=")

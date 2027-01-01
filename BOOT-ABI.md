@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00068)
+# Velix loader handoff ABI v5 (Part 00069)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -388,3 +388,8 @@ The wire ABI remains v5, 272 bytes. The ninth static boot resource, `page_tables
 ## Part 00068 — detached kernel page hierarchy
 
 The wire ABI remains v5 (272 bytes). Allocate the root at arena frame 0, with children allocated on demand from the bounded prefix of 64 frames. The fresh hierarchy uses the current four- or five-level mode, checked supervisor 4 KiB identity leaves based on image protection ranges, and nonpresent gaps. No physical link is dereferenced: decoding must resolve to an allocated arena index at the expected lower level. Read back every planned page, reject duplicate/unexpected leaf entries, and inspect all arena slots for strict encodings, child ownership, one parent per non-root frame and zero unused slots. Verify counts, plan digest, all-slot digest and unchanged CR3. This is image-only, not an installed address space; device apertures, other RAM, userspace, cache attributes and migration are beyond this part.
+
+
+## Part 00069 — independent raw hierarchy audit
+
+The wire ABI remains v5 (272 bytes). After builder readback, the raw auditor derives all reachable frames and their virtual prefixes from strict encoded links in the bounded arena; it does not use allocation metadata. It checks every reachable leaf against the validated plan, rejects unexpected/missing pages, physical aliases, illegal encodings, high-half branches, cycles/sharing and empty children, and requires every slot of every unreachable frame to remain zero. Exact counts and ordered digests independently reconcile the written image hierarchy with the builder and CI reference, and CR3 is unchanged. No activated page-table state is inspected by this strict fresh-format audit. Device mappings and cache semantics remain outside the scope.
