@@ -6,6 +6,7 @@ mod loader;
 mod stack;
 mod resources;
 mod image;
+mod pe;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -590,6 +591,53 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         ps.pages,ps.pte_write,ps.user,ps.executable,ps.pages-ps.executable,ps.wx,ps.supervisor_read,ps.supervisor_write,ps.supervisor_exec,ps.user_write,ps.user_exec));
     log(Info,"paging",format_args!("permission_roles=ok code_pages={} data_pages={} stack_pages={} heap_pages={}",
         ps.code_pages,ps.data_pages,(bounds.top-bounds.base)/4096,(heap_end-heap_base)/4096));
+    // Parsed header bytes are copied only after the entire image's identity
+    // and ordinary access checks. Read only the first mapped header page,
+    // never form a shared slice over live writable image objects.
+    let header=extent.base();
+    if extent.bytes()<4096 { section_error(pe::Error::Extent); }
+    let h=paging::audit_permissions(header,header+4096,controls,
+        |va|paging::translate_flags(cr3,five,va,read_entry),|_|paging::Required::default())
+        .unwrap_or_else(|e|permission_error(e));
+    if h.supervisor_read!=1 { section_error(pe::Error::MissingAccess(0)); }
+    #[allow(unused_mut)]
+    let mut header_copy=[0u8;4096];
+    for (i,b) in header_copy.iter_mut().enumerate() {
+        *b=core::ptr::read_volatile((header+i as u64) as *const u8);
+    }
+    #[cfg(feature="test-section-overlap")]
+    pe::inject_overlap(&mut header_copy).unwrap_or_else(||section_error(pe::Error::Header));
+    #[cfg(feature="test-section-resource")]
+    pe::inject_readonly_data(&mut header_copy).unwrap_or_else(||section_error(pe::Error::Header));
+    let sections=pe::Sections::parse(&header_copy,extent.bytes()).unwrap_or_else(|e|section_error(e));
+    if u64::from(sections.entry_rva)!=loader_ip-header
+        || !sections.contains_role(kernel_ip-header,1,pe::Role::Code) {
+        section_error(pe::Error::Entry);
+    }
+    for r in layout.ranges() {
+        if !sections.contains_role(r.start-header,r.bytes(),pe::Role::Data) {
+            section_error(pe::Error::ResourceRole);
+        }
+    }
+    for s in sections.sections() {
+        log(Info,"pe",format_args!("section name={} rva={:#x} virtual_bytes={} raw_bytes={} page_end={:#x} flags={:#010x} role={}",
+            s.name(),s.rva,s.virtual_bytes,s.raw_bytes,s.page_end,s.flags,s.role.label()));
+    }
+    log(Info,"pe",format_args!("validated sections={} image_bytes={} header_bytes={} entry_rva={:#x} entry_roles=ok resources={}",
+        sections.sections().len(),sections.image_bytes,sections.header_bytes,sections.entry_rva,layout.ranges().len()));
+    let stats=sections.audit(|rva|{
+        let va=header+u64::from(rva);
+        let s=paging::audit_permissions(va,va+4096,controls,
+            |v|paging::translate_flags(cr3,five,v,read_entry),|_|paging::Required::default()).ok()?;
+        Some(pe::Access{read:s.supervisor_read==1,write:s.supervisor_write==1,execute:s.supervisor_exec==1,user:s.user==1})
+    }).unwrap_or_else(|e|section_error(e));
+    let mut pages=0;let mut mismatches=0;
+    for (role,s) in pe::Role::ALL.into_iter().zip(stats) {
+        pages+=s.pages;mismatches+=s.mismatch;
+        log(Info,"pe",format_args!("access role={} pages={} read={} write={} execute={} user={} excess_read={} excess_write={} excess_execute={} mismatch={}",
+            role.label(),s.pages,s.read,s.write,s.execute,s.user,s.excess_read,s.excess_write,s.excess_execute,s.mismatch));
+    }
+    log(Info,"pe",format_args!("access_audit=ok pages={} mismatch={} policy=diagnostic",pages,mismatches));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -795,9 +843,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00063_READY\r\n");
+    serial(b"\r\nVEYRA_PART00064_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn section_error(e:pe::Error)->! {
+    log(Error,"pe",format_args!("Rejected PE section inventory: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PE SECTION ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR PE_SECTIONS\r\n");
     stop()
 }
 

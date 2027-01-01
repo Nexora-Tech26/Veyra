@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00063)
+# Velix loader handoff ABI v5 (Part 00064)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -316,3 +316,24 @@ counts are diagnostic, not rejected by policy. The two negative variants
 substitute a permission in a lookup result only, neither modifies a PTE.
 The check does not validate all reserved bits, model other processor
 restrictions, enforce W^X, or replace the firmware tables.
+
+## Loaded PE section inventory (Part 00064)
+
+Wire ABI v5 and entry ABI v1 remain unchanged. After the permission gate,
+the kernel verifies supervisor read of the first image page and copies
+4096 bytes via bounded reads into private stack storage. Only the header
+is parsed; no untrusted raw section offset or section content is read.
+The accepted format is an AMD64 PE32+ EFI application with 4 KiB section
+alignment, power-of-two 512–4096 file alignment, at most 16 sections and
+the entire declared header/table in the first page. SizeOfImage must match
+the retained image, section page spans must be sorted and disjoint, and
+declared flags must be RX, R or RW. Spans include the larger of virtual/
+raw size rounded to pages; exact virtual-size containment is required for
+both entry points and all eight boot resources. AddressOfEntryPoint must
+match the actual loader function. The image page audit compares declared
+section roles, header and gaps to effective supervisor access and U/S;
+missing required access rejects boot while excess is counted but not
+removed. A gap has no expected access. Discardable sections are not
+reclaimed. Separate negative variants mutate only the copied header.
+The parser is intentionally conservative and does not implement PE loading,
+relocations, signature verification, or page-table changes.

@@ -17,6 +17,7 @@ jobs:
       - run: rustc --edition 2021 --test src/heap.rs -o /tmp/heap-tests && /tmp/heap-tests
       - run: rustc --edition 2021 --test src/paging.rs -o /tmp/paging && /tmp/paging
       - run: rustc --edition 2021 --test src/resources.rs -o /tmp/resources-tests && /tmp/resources-tests
+      - run: rustc --edition 2021 --test src/pe.rs -o /tmp/pe-tests && /tmp/pe-tests
       - run: rustc --edition 2021 --test src/image.rs -o /tmp/image-tests && /tmp/image-tests
       - run: rustc --edition 2021 --test src/stack.rs -o /tmp/stack-tests && /tmp/stack-tests
       - run: rustc --edition 2021 --test src/entry.rs -o /tmp/entry-tests && /tmp/entry-tests
@@ -57,15 +58,17 @@ jobs:
       - run: ./boot.sh --test-hierarchy-free
       - run: ./boot.sh --test-permission-code
       - run: ./boot.sh --test-permission-stack
+      - run: ./boot.sh --test-section-overlap
+      - run: ./boot.sh --test-section-resource
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00063-AMD64
+          name: Veyra-Part00064-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00063-AMD64.iso
+            out/Veyra-Part00064-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -96,6 +99,8 @@ jobs:
             out/hierarchy-free-rejected.log
             out/permission-code-rejected.log
             out/permission-stack-rejected.log
+            out/section-overlap-rejected.log
+            out/section-resource-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*

@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00063_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00063_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00064_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00064_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00063_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00064_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00063_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00064_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00063_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00064_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -421,3 +421,52 @@ assert len(roles)==1
 cp,dp,sp,hp=map(int,roles[0])
 assert cp==len({li//page,ki//page}) and (dp,sp,hp)==(80,64,16) and cp<=sx and dp<=sw
 assert log.index("[paging] hierarchy_free_plan=ok") < log.index("[paging] permission_controls") < log.index("[paging] permissions pages=") < log.index("[paging] permission_roles=ok") < log.index("[pmm] regions=")
+
+# Cross-check the runtime PE section inventory against the actual EFI file
+# (objdump's displayed .data size omits its large zero-filled virtual tail).
+import struct
+efi=Path("out/BOOTX64.EFI").read_bytes()
+off=struct.unpack_from("<I",efi,60)[0]
+assert efi[:2]==b"MZ" and efi[off:off+4]==b"PE\0\0"
+mach,count=struct.unpack_from("<HH",efi,off+4)
+opt=off+24
+optn=struct.unpack_from("<H",efi,off+20)[0]
+assert mach==0x8664 and struct.unpack_from("<H",efi,opt)[0]==0x20b
+entry_rva=struct.unpack_from("<I",efi,opt+16)[0]
+img_bytes,hdr_bytes=struct.unpack_from("<II",efi,opt+56)
+assert img_bytes==n and li-ib==entry_rva
+pe_rows=re.findall(r"\[pe\] section name=([.a-zA-Z0-9_$]+) rva=(0x[0-9a-f]+) virtual_bytes=(\d+) raw_bytes=(\d+) page_end=(0x[0-9a-f]+) flags=(0x[0-9a-f]+) role=(rx|rw|ro)",log)
+assert len(pe_rows)==count
+by_rva={0:"header"}
+roles_by_section=[]
+for i,row in enumerate(pe_rows):
+    name,v,r,raw,_,_,_,_,_,fl=struct.unpack_from("<8sIIIIIIHHI",efi,opt+optn+i*40)
+    name=name.rstrip(b"\0").decode("ascii")
+    role={0x60000000:"rx",0x40000000:"ro",0xc0000000:"rw"}[fl&0xe0000000]
+    end=r+((max(v,raw)+4095)//4096)*4096
+    assert row==(name,hex(r),str(v),str(raw),hex(end),f"0x{fl:08x}",role),row
+    roles_by_section.append((r,r+v,role))
+    for va in range(r,end,page):
+        assert va not in by_rva
+        by_rva[va]=role
+assert all(any(r<=a-ib<b-ib<=end and role=="rw" for r,end,role in roles_by_section) for a,b in objects.values())
+assert all(any(r<=ip-ib<end and role=="rx" for r,end,role in roles_by_section) for ip in (li,ki))
+assert f"[pe] validated sections={count} image_bytes={img_bytes} header_bytes={hdr_bytes} entry_rva={entry_rva:#x} entry_roles=ok resources=8" in log
+from collections import Counter
+expected=Counter(by_rva.get(rva,"gap") for rva in range(0,img_bytes,page))
+audit=re.findall(r"\[pe\] access role=(header|rx|ro|rw|gap) pages=(\d+) read=(\d+) write=(\d+) execute=(\d+) user=(\d+) excess_read=(\d+) excess_write=(\d+) excess_execute=(\d+) mismatch=(\d+)",log)
+assert [r[0] for r in audit]==["header","rx","ro","rw","gap"]
+sums=[0]*9
+for role,*raw_counts in audit:
+    vals=list(map(int,raw_counts))
+    p,rd,wr,ex,usr,er,ew,ee,mm=vals
+    assert p==expected[role] and all(0<=v<=p for v in vals)
+    assert role=="gap" or rd==p
+    assert role!="rw" or wr==p
+    assert role!="rx" or ex==p
+    assert (er,ew,ee)==(rd if role=="gap" else 0,wr if role!="rw" else 0,ex if role!="rx" else 0)
+    assert max(er,ew,ee,usr)<=mm<=min(p,er+ew+ee+usr)
+    sums=[a+b for a,b in zip(sums,vals)]
+assert sums[:5]==[np,sr,sw,sx,pu]
+assert f"[pe] access_audit=ok pages={np} mismatch={sums[-1]} policy=diagnostic" in log
+assert log.index("[paging] permission_roles=ok") < log.index("[pe] validated") < log.index("[pe] access_audit=ok") < log.index("[pmm] regions=")
