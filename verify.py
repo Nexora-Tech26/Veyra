@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00069_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00069_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00070_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00070_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00069_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00070_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00069_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00070_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00069_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00070_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -589,3 +589,43 @@ zeros=64*512-(used-1)-encoded_present
 audit_line=f"[audit] census=ok root={ab:#x} levels={depth} tables={used} links={used-1} leaves={encoded_present} unused={64-used} zero_slots={zeros} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} absent={np-encoded_present} present_digest=0x{present_digest:016x} arena_digest=0x{arena_digest:016x} exact=true raw=true cr3_before={cr3:#x} cr3_after={cr3:#x} active=false"
 assert log.count(audit_line)==1
 assert log.index("[fresh] readback=ok") < log.index("[audit] census=ok") < log.index("[pmm] regions=")
+# Check the framebuffer span against the trusted GOP capture and independently
+# recompute the rounded range, selector totals and PAT selection bitset.
+captures=re.findall(r"\[handoff\] gop_capture base=(0x[0-9a-f]+) used_bytes=(\d+) aperture_bytes=(\d+) trusted=true",log)
+assert len(captures)==1
+fbase,fused,fcap=(int(v,0) for v in captures[0])
+fend=fbase+fused
+fpageend=(fend+4095)&~4095
+fpages=(fpageend-fbase)//4096
+assert fused==int(fb[0][-1]) and fbase>0 and fbase%4096==0
+assert 0<fpages<=16384 and fpageend<=fbase+fcap<=min(1<<int(addr_eax&255),1<<(47 if depth==4 else 56))
+assert log.count(f"[fbmap] span base={fbase:#x} used_end={fend:#x} aperture_end={fbase+fcap:#x} page_start={fbase:#x} page_end={fpageend:#x} pages={fpages} used_bytes={fused} aperture_bytes={fcap} tail_padding={fpageend-fend}")==1
+assert fpageend<=ib or fbase>=ipe
+assert all(not fbase<=a<fpageend for a in ha)
+assert all(not fbase<=int(a,16)<fpageend for a in allocated.groups())
+owners=re.findall(r"\[fbmap\] ownership=ok mmio=(\d+) reserved=(\d+) unlisted=(\d+) cache_caps=(0x[0-9a-f]+) image_disjoint=true pmm_excluded=true inherited_disjoint=true trusted_gop=true",log)
+assert len(owners)==1
+mmio,reserved,unlisted,caps=(int(v,0) for v in owners[0])
+assert mmio+reserved+unlisted==fpages and 0<=caps<=31
+cache=re.findall(r"\[fbmap\] cache cpuid_edx=(0x[0-9a-f]+) pat_supported=(true|false) pat_raw=(0x[0-9a-f]+) mtrr_supported=(true|false) cd=(true|false) nw=(true|false) effective=unresolved",log)
+assert len(cache)==1
+edx,haspat,raw,hasmtrr,cd,nw=cache[0]
+edx,raw=int(edx,16),int(raw,16)
+assert (haspat=="true")==bool(edx&(1<<16) and edx&(1<<5))
+assert (hasmtrr=="true")==bool(edx&(1<<12) and edx&(1<<5))
+assert (cd=="true")==bool(cr0&(1<<30)) and (nw=="true")==bool(cr0&(1<<29))
+pats=raw.to_bytes(8,"little")
+assert all(v in (0,1,4,5,6,7) for v in pats)
+coverage=re.findall(r"\[fbmap\] coverage=ok pages=(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) selectors=([0-9,]+) pat_types=(0x[0-9a-f]+) identity=true supervisor_rw=true target=rw-nx-supervisor cache_pending=true cr3_before=(0x[0-9a-f]+) cr3_after=(0x[0-9a-f]+) applied=false",log)
+assert len(coverage)==1
+count,l4,l2,l1,sel,types,before,after=coverage[0]
+selectors=list(map(int,sel.split(",")))
+assert int(count)==fpages==int(l4)+int(l2)+int(l1)==sum(selectors) and len(selectors)==8
+assert int(before,16)==cr3==int(after,16)
+if haspat=="true":
+    expected_mask=sum(1<<v for v in set(pats[i] for i,n in enumerate(selectors) if n))
+else:
+    assert raw==0 and sum(selectors[4:])==0
+    expected_mask=0
+assert int(types,16)==expected_mask
+assert log.index("[handoff] framebuffer_wire=ok") < log.index("[handoff] gop_capture") < log.index("[audit] census=ok") < log.index("[fbmap] span") < log.index("[fbmap] ownership=ok") < log.index("[fbmap] cache ") < log.index("[fbmap] coverage=ok") < log.index("[pmm] regions=")

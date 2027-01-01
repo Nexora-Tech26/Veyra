@@ -130,6 +130,7 @@ struct Gop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Screen {
     base: usize,
+    aperture_bytes: usize,
     stride: usize,
     w: usize,
     h: usize,
@@ -232,11 +233,13 @@ impl Screen {
             || base == 0
             || base % pixels.bytes != 0
             || base.checked_add(len).is_none()
+            || base.checked_add(size).is_none()
         {
             return None;
         }
         Some(Self {
             base,
+            aperture_bytes: size,
             stride,
             w,
             h,
@@ -246,6 +249,11 @@ impl Screen {
     fn used_bytes(self) -> usize {
         // from_mode has already checked multiplication and aperture bounds.
         self.stride * self.h * self.pixels.bytes
+    }
+
+    // Retained native GOP capture; the wire still encodes used bytes only.
+    pub fn aperture(self) -> (u64,u64,u64) {
+        (self.base as u64,self.used_bytes() as u64,self.aperture_bytes as u64)
     }
 
     pub fn geometry(self) -> (usize,usize,usize,usize) {
@@ -297,7 +305,7 @@ impl Screen {
             stride: u32_at(32), format: u32_at(36),
             masks: [masks[0],masks[1],masks[2],full & !(masks[0]|masks[1]|masks[2])] };
         // The lifetime/range guarantee is inherited from the validated capture.
-        let s = unsafe { Self::from_mode(base,len,&i) }.ok_or(WireError::Layout)?;
+        let s = unsafe { Self::from_mode(base,trusted.aperture_bytes,&i) }.ok_or(WireError::Layout)?;
         if s.pixels.bytes != bytes as usize || s.pixels.masks != masks || s.used_bytes() != len {
             return Err(WireError::Protocol);
         }
@@ -380,7 +388,7 @@ impl Screen {
         let (x,y,s) = self.boot_origin();
         self.rect(x,y,288*s,28*s,0x17263b);
         self.line(x+6*s,y+3*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00069"));
+        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00070"));
         let (bg,fg,label) = match status {
             "ready" => (0x203f39,MINT,"BOOT READY"),
             "degraded" => (0x493717,0xffcf78,"CHECK WARNINGS"),
@@ -506,7 +514,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00069"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00070"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);
@@ -716,6 +724,7 @@ mod tests {
         mask32.masks = [0x3ff00000,0xffc00,1023,0xc0000000];
         for i in [mode(0),mode(1),mode(2),mask32] {
             let s = unsafe { Screen::from_mode(base,323*200*4,&i) }.unwrap();
+            assert_eq!(s.aperture(),(base as u64,s.used_bytes() as u64,323*200*4));
             let wire = Screen::encode_wire(Some(s));
             assert_eq!(Screen::decode_wire(&wire,Some(s)),Ok(Some(s)));
             assert_eq!(Screen::decode_wire(&wire,None),Err(WireError::Range));

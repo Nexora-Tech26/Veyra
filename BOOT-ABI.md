@@ -393,3 +393,8 @@ The wire ABI remains v5 (272 bytes). Allocate the root at arena frame 0, with ch
 ## Part 00069 — independent raw hierarchy audit
 
 The wire ABI remains v5 (272 bytes). After builder readback, the raw auditor derives all reachable frames and their virtual prefixes from strict encoded links in the bounded arena; it does not use allocation metadata. It checks every reachable leaf against the validated plan, rejects unexpected/missing pages, physical aliases, illegal encodings, high-half branches, cycles/sharing and empty children, and requires every slot of every unreachable frame to remain zero. Exact counts and ordered digests independently reconcile the written image hierarchy with the builder and CI reference, and CR3 is unchanged. No activated page-table state is inspected by this strict fresh-format audit. Device mappings and cache semantics remain outside the scope.
+
+
+## Part 00070 — framebuffer mapping prerequisites
+
+Wire ABI remains v5 (272 bytes). The reconstructed framebuffer retains the original trusted GOP aperture size in internal state; the wire still encodes used bytes, not a new aperture field. The page-aligned used span must be wholly within that capture, lower-canonical and physically encodable, bounded to 16384 pages. Check disjointness from retained image, PMM region plan and inherited tables; classify intersecting memory descriptors as reserved or MMIO, otherwise reject, with unlisted GOP pages counted separately. Require identity and effective supervisor RW for each subpage under the inherited hierarchy. Inventory leaf PAT/PWT/PCD selectors, IA32_PAT and CPU cache controls; MTRRs and effective memory type remain unresolved. No new PTEs, MSR writes or CR3 changes. The inactive audit remains image-only.

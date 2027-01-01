@@ -12,8 +12,18 @@ pub fn translate(cr3: u64, la57: bool, va: u64,
     translate_flags(cr3,la57,va,read).map(|m|(m.physical,m.size))
 }
 
+// Read the leaf's PAT selector without interpreting the effective
+// memory type (which also depends on MTRRs and cache controls).
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Detail {pub mapping:Mapping,pub selector:u8}
+
 pub fn translate_flags(cr3:u64,la57:bool,va:u64,
-                       mut read:impl FnMut(u64)->Option<u64>)->Option<Mapping> {
+                       read:impl FnMut(u64)->Option<u64>)->Option<Mapping> {
+    translate_detail(cr3,la57,va,read).map(|d|d.mapping)
+}
+
+pub fn translate_detail(cr3:u64,la57:bool,va:u64,
+                       mut read:impl FnMut(u64)->Option<u64>)->Option<Detail> {
     let levels = if la57 { 5 } else { 4 };
     let extend = 64 - (12 + 9 * levels);
     if (((va << extend) as i64) >> extend) as u64 != va {
@@ -35,7 +45,9 @@ pub fn translate_flags(cr3:u64,la57:bool,va:u64,
             let size = 1u64 << shift;
             // Large pages use bit 12 for PAT, not the physical address.
             if table & (size - 1) & !0x1000 != 0 { return None; }
-            return Some(Mapping{physical:(table & !(size-1))|(va&(size-1)),size,writable,user,nx});
+            let pat=if level==1{(entry>>7)&1}else{(entry>>12)&1};
+            let selector=(((entry>>3)&3)|(pat<<2)) as u8;
+            return Some(Detail{mapping:Mapping{physical:(table & !(size-1))|(va&(size-1)),size,writable,user,nx},selector});
         }
     }
     None
@@ -604,4 +616,26 @@ fn permission_audit_visits_every_subpage_and_stops_before_success() {
     },|_|Required::default()).unwrap();
     assert_eq!((s.pages,s.pte_write,s.executable,s.wx,next),(3,2,2,1,16384));
     assert_eq!(audit_permissions(4096,16384,c,|va|(va!=12288).then_some(Mapping{physical:va,size:4096,writable:true,user:false,nx:false}),|_|Required::default()),Err(PermissionError::Unmapped(12288)));
+}
+
+
+#[test]
+fn leaf_cache_index_for_all_leaf_sizes_and_levels() {
+    for five in [false,true] {
+        for (leaf_level,pa) in [(1,0x9000u64),(2,0x20_0000),(3,0x4000_0000)] {
+            let depth=if five{5}else{4};
+            for selector in 0u64..8 {
+                let mut level=depth;
+                let d=translate_detail(4096,five,0x123,|_|{
+                    let entry=if level==leaf_level {
+                        pa|1|((selector&3)<<3)|((selector>>2)<<(if leaf_level==1{7}else{12}))|(if leaf_level==1{0}else{128})
+                    } else {0x2000|1|24}; // parent PWT/PCD are NOT leaf selectors
+                    level-=1;Some(entry)
+                }).unwrap();
+                assert_eq!(d.selector,selector as u8);
+                assert_eq!(d.mapping.physical,pa+0x123);
+                assert_eq!(d.mapping.size,1u64<<(12+9*(leaf_level-1)));
+            }
+        }
+    }
 }

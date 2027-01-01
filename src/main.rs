@@ -12,6 +12,7 @@ mod pte;
 mod arena;
 mod fresh;
 mod audit;
+mod fbmap;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -200,6 +201,8 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         let (w,h,pitch,len)=s.geometry();
         let (format,_)=s.format();
         log(Info,"handoff",format_args!("framebuffer_wire=ok bytes={} width={} height={} pitch={} format={} used_bytes={}",screen::WIRE_BYTES,w,h,pitch,format,len));
+        let (base,used,aperture)=s.aperture();
+        log(Info,"handoff",format_args!("gop_capture base={:#x} used_bytes={} aperture_bytes={} trusted=true",base,used,aperture));
         s.draw_progress(0,"Starting kernel");
     } else {
         log(Info,"handoff",format_args!("framebuffer_wire=ok absent"));
@@ -838,6 +841,46 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"audit",format_args!("census=ok root={:#x} levels={} tables={} links={} leaves={} unused={} zero_slots={} rx={} ro={} rw={} absent={} present_digest={:#018x} arena_digest={:#018x} exact=true raw=true cr3_before={:#x} cr3_after={:#x} active=false",
         candidate_root,depth,audited.frames,audited.links,audited.leaves,audited.unused,audited.zero_slots,
         audited.rx,audited.ro,audited.rw,audited.absent,audited.present_digest,audited.arena_digest,cr3,cr3_after_audit));
+    // Prepare device mapping prerequisites without changing any page table.
+    // The dependency on the inherited framebuffer mapping remains explicit.
+    if let Some(s)=info.framebuffer {
+        let (base,used,aperture)=s.aperture();
+        let fb=fbmap::Span::new(base,used,aperture,format.bits(),depth).unwrap_or_else(|e|fbmap_error(e));
+        log(Info,"fbmap",format_args!("span base={:#x} used_end={:#x} aperture_end={:#x} page_start={:#x} page_end={:#x} pages={} used_bytes={} aperture_bytes={} tail_padding={}",
+            base,fb.used_end,fb.aperture_end,fb.page_start,fb.page_end,fb.pages(),used,aperture,fb.page_end-fb.used_end));
+        fb.check_image(extent.base(),extent.page_end()).unwrap_or_else(|e|fbmap_error(e));
+        let injected=cfg!(feature="test-fbmap-overlap").then_some((fb.page_end-4096,fb.page_end));
+        fb.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected)).unwrap_or_else(|e|fbmap_error(e));
+        fb.check_tables(hierarchy.frames().iter().map(|f|f.base)).unwrap_or_else(|e|fbmap_error(e));
+        let owner=fb.classify(info.map,info.stride).unwrap_or_else(|e|fbmap_error(e));
+        log(Info,"fbmap",format_args!("ownership=ok mmio={} reserved={} unlisted={} cache_caps={:#x} image_disjoint=true pmm_excluded=true inherited_disjoint=true trusted_gop=true",
+            owner.mmio,owner.reserved,owner.unlisted,owner.cache_caps));
+        let pat_supported=features.edx&(1<<16)!=0&&features.edx&(1<<5)!=0;
+        let mtrr_supported=features.edx&(1<<12)!=0&&features.edx&(1<<5)!=0;
+        let pat_raw=if pat_supported {
+            let (lo,hi):(u32,u32);
+            asm!("rdmsr",in("ecx")0x277u32,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
+            ((hi as u64)<<32)|lo as u64
+        }else{0};
+        let pat=if pat_supported{Some(fbmap::Pat::decode(pat_raw).unwrap_or_else(|e|fbmap_error(e)))}else{None};
+        log(Info,"fbmap",format_args!("cache cpuid_edx={:#010x} pat_supported={} pat_raw={:#018x} mtrr_supported={} cd={} nw={} effective=unresolved",
+            features.edx,pat_supported,pat_raw,mtrr_supported,cr0&(1<<30)!=0,cr0&(1<<29)!=0));
+        let cov=fb.inspect(pat,|va|{
+            let d=paging::translate_detail(cr3,five,va,read_entry)?;
+            let m=d.mapping;
+            let readable=(!m.user||!controls.smap||controls.ac)&&!controls.pke&&!controls.pks&&(!m.nx||controls.nxe);
+            Some(fbmap::Page{physical:if cfg!(feature="test-fbmap-alias")&&va==fb.page_end-4096 {va-4096}else{m.physical},
+                size:m.size,readable,writable:readable&&(m.writable||!controls.wp),selector:d.selector})
+        }).unwrap_or_else(|e|fbmap_error(e));
+        let fb_cr3:u64;
+        asm!("mov {}, cr3",out(reg)fb_cr3,options(nomem,nostack,preserves_flags));
+        if fb_cr3!=cr3{fbmap_error(fbmap::Error::ActiveRootChanged);}
+        let q=cov.selectors;
+        log(Info,"fbmap",format_args!("coverage=ok pages={} leaf4k={} leaf2m={} leaf1g={} selectors={},{},{},{},{},{},{},{} pat_types={:#04x} identity=true supervisor_rw=true target=rw-nx-supervisor cache_pending=true cr3_before={:#x} cr3_after={:#x} applied=false",
+            fb.pages(),cov.leaf4k,cov.leaf2m,cov.leaf1g,q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7],cov.pat_types,cr3,fb_cr3));
+    }else{
+        log(Info,"fbmap",format_args!("absent=true applied=false"));
+    }
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -1050,9 +1093,15 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00069_READY\r\n");
+    serial(b"\r\nVEYRA_PART00070_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn fbmap_error(e:fbmap::Error)->! {
+    log(Error,"fbmap",format_args!("Rejected framebuffer mapping prerequisites: {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR FB_MAPPING\r\n");
     stop()
 }
 
