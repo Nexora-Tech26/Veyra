@@ -30,6 +30,11 @@ impl<const N:usize> Storage<N> {
 
     fn address(&self) -> u64 { self.bytes.get() as u64 }
 
+    // Include the ownership state and alignment padding, not only the wire packet.
+    pub fn extent(&self)->(u64,u64) {
+        (self.address(),core::mem::size_of::<Self>() as u64)
+    }
+
     pub fn publish(&self, bytes: [u8;N]) -> Result<u64,Error> {
         self.state.compare_exchange(EMPTY,WRITING,Ordering::Acquire,Ordering::Relaxed)
             .map_err(|_|Error::State)?;
@@ -61,6 +66,7 @@ mod tests {
         let data=core::array::from_fn(|i|i as u8);
         let addr=s.publish(data).unwrap();
         assert_eq!(addr%ALIGN,0);
+        assert_eq!(s.extent(),(addr,256));
         assert_eq!(s.receive(addr,240,ABI),Ok(data));
         assert_eq!(s.receive(addr,240,ABI),Err(Error::State));
         assert_eq!(s.publish(data),Err(Error::State));

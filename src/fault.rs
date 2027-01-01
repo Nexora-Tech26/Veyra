@@ -1371,6 +1371,14 @@ struct TaskState {
     reserved3: u16,
     iomap: u16,
 }
+pub fn resource_specs()->[crate::resources::Spec;4] {
+    use crate::resources::{Kind,Spec};
+    use core::{mem::size_of,ptr::addr_of};
+    [Spec::new(Kind::Emergency,addr_of!(EMERGENCY_STACK) as u64,size_of::<EmergencyStack>() as u64),
+     Spec::new(Kind::Idt,addr_of!(IDT) as u64,size_of::<Table>() as u64),
+     Spec::new(Kind::Gdt,addr_of!(GDT) as u64,size_of::<[u64;5]>() as u64),
+     Spec::new(Kind::Tss,addr_of!(TSS) as u64,size_of::<TaskState>() as u64)]
+}
 pub fn stack_info() {
     let base = core::ptr::addr_of!(EMERGENCY_STACK) as u64;
     let top = base + 16384;

@@ -4,6 +4,7 @@ mod boot;
 mod entry;
 mod loader;
 mod stack;
+mod resources;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -131,6 +132,29 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if info.check_retained_range(bounds.base,stack::BYTES).is_err() {
         kernel_stack_error(stack::Error::Range)
     }
+    // Register the exact backing allocations, including the slot state and
+    // fatal exception resources, before advancing kernel startup.
+    use resources::{Kind,Spec};
+    let (entry_base,entry_bytes)=HANDOFF.extent();
+    let [emergency,idt,gdt,tss]=fault::resource_specs();
+    let mut specs=[
+        Spec::new(Kind::Map,backing.as_ptr() as u64,backing.len() as u64),
+        Spec::new(Kind::Entry,entry_base,entry_bytes),
+        Spec::new(Kind::Stack,bounds.base,stack::BYTES),
+        Spec::new(Kind::Heap,core::ptr::addr_of!(EARLY_HEAP) as u64,core::mem::size_of::<HeapStorage>() as u64),
+        emergency,idt,gdt,tss,
+    ];
+    // Negative image changes registry metadata only, never actual pointers.
+    if cfg!(feature="test-resource-overlap") { specs[3].base=specs[2].base; }
+    let layout=resources::Layout::new(specs).unwrap_or_else(|e| resource_error(e));
+    if let Err(e)=layout.check_retained(|base,bytes|info.check_retained_range(base,bytes).is_ok()) {
+        resource_error(e)
+    }
+    for r in layout.ranges() {
+        log(Info,"resources",format_args!("region={} start={:#x} end={:#x} bytes={} alignment={} owner=image-static",
+            r.kind.label(),r.start,r.end,r.bytes(),r.kind.alignment()));
+    }
+    log(Info,"resources",format_args!("retention=ok regions={} bytes={} overlaps=none",layout.ranges().len(),layout.bytes()));
     log(Info,"entry",format_args!("entry_wire=ok addr={:#x} bytes={} version={} abi=win64 storage=image-static consumed",address,size,version));
     log(Info,"handoff",format_args!("abi={} header_bytes={} map_bytes={} stride={} descriptor_version={} checksum={:#010x} exit_attempt={} map_addr={:#x} capacity={} owner=image-static verified",
         boot::HANDOFF_ABI,boot::HANDOFF_SIZE,info.map.len(),info.stride,info.descriptor_version,info.checksum,info.exit_attempt,info.map.as_ptr() as u64,backing.len()));
@@ -241,6 +265,14 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             stop()
         }
     };
+    // Reject rather than silently clip a free plan that aliases any live
+    // registered object. No physical frames or heap blocks have been issued.
+    let free_plan=memory.plan.regions().iter().map(|r|(r.start,r.end));
+    let injected=cfg!(feature="test-resource-free").then_some((bounds.base,bounds.base+4096));
+    if let Err(e)=layout.check_free(free_plan.chain(injected)) {
+        resource_error(e)
+    }
+    log(Info,"resources",format_args!("free_plan=ok regions={} protected={} bytes={}",memory.plan.regions().len(),layout.ranges().len(),layout.bytes()));
     log(Info, "boot", format_args!("UEFI revision={:#x} exit_attempt={} map_checksum={:#010x} verified",
         info.uefi_revision, info.exit_attempt, info.checksum));
     let fw = &info.firmware;
@@ -609,9 +641,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00056_READY\r\n");
+    serial(b"\r\nVEYRA_PART00057_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn resource_error(e:resources::Error) -> ! {
+    log(Error,"resources",format_args!("Rejected resources: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("BOOT RESOURCE ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR BOOT_RESOURCES\r\n");
     stop()
 }
 

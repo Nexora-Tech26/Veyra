@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v4 (Part 00056)
+# Velix loader handoff ABI v4 (Part 00057)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -142,3 +142,40 @@ of the last canary word before entering Rust. The normal ISO does not
 inject either fault. The canary is a diagnostic only: it is not an unmapped
 guard page and cannot guarantee detection of every overflow. This is
 single-BSP startup storage; separate AP and per-thread stacks come later.
+
+## Boot resource registry (Part 00057)
+
+Entry ABI v1 and packet wire ABI v4 are unchanged. The kernel builds a fixed
+eight-entry inventory from trusted image objects, never from unchecked wire
+pointers. Exact byte intervals are half-open, and cannot overlap; adjacent
+objects may share a physical page without aliasing bytes.
+
+| Resource | Bytes | Alignment |
+|---|---:|---:|
+| Final memory map backing (full capacity) | 131072 | 8 |
+| One-shot entry slot (including state and padding) | 256 | 16 |
+| BSP stack including canary | 262144 | 4096 |
+| Early heap storage | 65536 | 4096 |
+| Double-fault emergency stack | 16384 | 16 |
+| IDT | 4096 | 16 |
+| GDT | 40 | 8 |
+| TSS | 104 | 1 |
+
+Every registered interval must have a nonzero address/extent, valid
+alignment, a nonoverflowing end, a unique kind, no pairwise overlap, and
+complete LoaderCode/LoaderData coverage in the retained memory map.
+The inventory is validated after stack entry and fatal handler installation,
+but before normal progress or either allocator. Once BootInfo validates the
+map and builds the conventional free plan, every free page range must be
+properly aligned and disjoint from every registered byte extent. No frame or
+heap allocation is attempted on failure. The byte total is 479632, not yet
+a deduplicated page count.
+
+The CI-only `--test-resource-overlap` image aliases heap metadata with the
+BSP stack and must reject before progress. `--test-resource-free` adds a
+synthetic conflicting stack page to the checked plan and must reject before
+allocation; it never alters the real firmware map. The published ISO
+contains neither injection. The inventory covers these eight static
+objects, not the complete image, the device framebuffer, ACPI/SMBIOS
+targets, all global variables or firmware paging structures. It asserts
+ownership but is not a hardware protection mechanism.

@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00056_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00056_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00057_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00057_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00056_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00057_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00056_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00057_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,4 +269,33 @@ assert top<=packet_addr or base>=packet_addr+240
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00056_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00057_READY")
+
+# All live boot objects must be individually retained and mutually disjoint.
+# Cross-check the registered sizes and addresses with existing runtime logs.
+registered=re.findall(r"\[resources\] region=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d+) alignment=(\d+) owner=image-static",log)
+expected={"map":(131072,8),"entry":(256,16),"stack":(262144,4096),"heap":(65536,4096),
+          "emergency":(16384,16),"idt":(4096,16),"gdt":(40,8),"tss":(104,1)}
+assert len(registered)==len(expected)
+objects={}
+for name,begin,finish,n,alignment in registered:
+    a,b=int(begin,16),int(finish,16)
+    n,alignment=int(n),int(alignment)
+    assert name in expected and name not in objects
+    assert (n,alignment)==expected[name] and a>0 and a%alignment==0 and b-a==n
+    objects[name]=(a,b)
+ordered=sorted(objects.values())
+assert all(a[1]<=b[0] for a,b in zip(ordered,ordered[1:]))
+assert objects["map"]==(map_start,map_start+int(capacity))
+assert objects["entry"][0]==packet_addr
+assert objects["stack"]==(base,top)
+estack=re.search(r"\[stack\] emergency base=(0x[0-9a-f]+) top=(0x[0-9a-f]+) bytes=16384 TSS size=104 active=true",log)
+assert estack and objects["emergency"]==tuple(int(v,16) for v in estack.groups())
+tables=re.search(r"\[descriptor\] GDT base=(0x[0-9a-f]+) limit=39 IDT base=(0x[0-9a-f]+) limit=4095 entries=256",log)
+assert tables and objects["gdt"][0]==int(tables[1],16) and objects["idt"][0]==int(tables[2],16)
+total=sum(n for n,alignment in expected.values())
+assert f"[resources] retention=ok regions=8 bytes={total} overlaps=none" in log
+plan=re.search(r"\[pmm\] regions=(\d+) pages=",log)
+assert plan and f"[resources] free_plan=ok regions={plan[1]} protected=8 bytes={total}" in log
+assert log.index("[resources] retention=ok") < log.index("[progress] completed=0/7")
+assert log.index("[resources] free_plan=ok") < log.index("[pmm] allocated=2") < log.index("[heap] capacity=")
