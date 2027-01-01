@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00059)
+# Velix loader handoff ABI v5 (Part 00060)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -235,3 +235,21 @@ PE SizeOfImage and tests both wire corruption and a false free claim at
 the image base. No wire address is dereferenced. This is still a
 same-image handoff, not a PE loader, a separate kernel executable, or
 hardware page protection.
+
+## Inherited image mappings (Part 00060)
+
+Wire ABI v5 and entry ABI v1 remain unchanged. After the final memory-map
+validator and full-image free-plan gate, the kernel walks CR3 for every
+aligned 4 KiB subpage of the rounded loaded image. It requires the returned
+physical address to equal the virtual address and the leaf size to be one
+of 4 KiB, 2 MiB or 1 GiB. The report counts subpages by the leaf size, not
+unique leaf entries. The dedicated stack uses the same range checker. The
+page-table reader limits access to aligned full eight-byte entries within
+validated RAM descriptors, using the existing inherited identity-access
+assumption for the table frames themselves. This is not a general safe
+page-table walker for untrusted arbitrary CR3 values. Two isolated CI
+builds inject a missing translation or an alias of the last image page
+into the lookup result; no active page table is modified. Both must fail
+before frame allocator construction, while the normal ISO must cover the
+entire PE extent and boot. It does not check effective execute/write
+permissions, reserve the page-table frames themselves or change CR3.

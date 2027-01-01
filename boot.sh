@@ -6,6 +6,8 @@ mode=normal
 features=()
 marker=VEYRA_KERNEL_BOOT_OK
 case "${1:-}" in
+ --test-image-map-missing) mode=image-map-missing; features=(--features test-image-map-missing); shift;;
+ --test-image-map-alias) mode=image-map-alias; features=(--features test-image-map-alias); shift;;
  --test-image-wire) mode=image-wire; features=(--features test-image-wire); shift;;
  --test-image-free) mode=image-free; features=(--features test-image-free); shift;;
  --test-reservation-free) mode=reservation-free; features=(--features test-reservation-free); shift;;
@@ -38,17 +40,17 @@ objdump -h -p out/BOOTX64.EFI >out/layout.txt
 grep -q 'pei-x86-64' out/layout.txt
 grep -q 'EFI application' out/layout.txt
 for section in .text .data .rdata .reloc; do grep -Fq "$section " out/layout.txt; done
-img=out/Veyra-Part00059-AMD64.img
+img=out/Veyra-Part00060-AMD64.img
 rm -f "$img"
 truncate -s 16M "$img"
 mformat -N 8 -i "$img" ::
 mmd -i "$img" ::EFI ::EFI/BOOT
 mcopy -i "$img" out/BOOTX64.EFI ::EFI/BOOT/
-iso=out/Veyra-Part00059-AMD64.iso
+iso=out/Veyra-Part00060-AMD64.iso
 rm -f "$iso"
 touch -d "@$SOURCE_DATE_EPOCH" "$img" out/BOOTX64.EFI
 xorriso -as mkisofs --modification-date=2026010100000000 --set_all_file_dates 2026010100000000 -V VEYRA -o "$iso" -e boot.img -no-emul-boot -graft-points "boot.img=$img" "EFI/BOOT/BOOTX64.EFI=out/BOOTX64.EFI"
-(cd out && sha256sum Veyra-Part00059-AMD64.iso > SHA256SUMS)
+(cd out && sha256sum Veyra-Part00060-AMD64.iso > SHA256SUMS)
 # Verify the published ISO, not only the staging files.
 (
     cd out
@@ -100,7 +102,7 @@ for i in {1..300}; do
         grep -Fq "[ERROR] [handoff] Rejected ABI: $expected" "$log"
     fi
     grep -Fq 'map_preflight=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00059_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -112,7 +114,7 @@ for i in {1..300}; do
     grep -Fq "[ERROR] [entry] Rejected entry: $expected" "$log"
     grep -Fq 'map_preflight=ok' "$log"
     grep -Fq '[entry] published addr=' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00059_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -128,7 +130,7 @@ for i in {1..300}; do
     fi
     grep -Fq "[ERROR] [stack] Rejected stack: $expected" "$log"
     grep -Fq 'map_preflight=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00059_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -143,7 +145,7 @@ for i in {1..300}; do
         grep -Fq '[resources] retention=ok regions=8' "$log"
         grep -Fq '[ERROR] [resources] Rejected resources: FreeOverlap(Stack)' "$log"
     fi
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00059_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -153,7 +155,7 @@ for i in {1..300}; do
     grep -Fq '[resources] retention=ok regions=8' "$log"
     grep -Fq '[reservations] merged=' "$log"
     grep -Eq '\[ERROR\] \[resources\] Rejected resources: ReservedPage\([0-9]+\)' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00059_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -169,7 +171,31 @@ for i in {1..300}; do
         grep -Fq '[image] validated base=' "$log"
         grep -Fq '[ERROR] [image] Rejected loaded image: FreeOverlap' "$log"
     fi
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00059_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    mkdir -p "$root/out"
+    cp "$log" "$root/out/$mode-rejected.log"
+    exit 0
+ fi
+ if [[ $mode == image-map-missing || $mode == image-map-alias ]] && grep -Fxq 'VEYRA_BOOT_ERROR IMAGE_MAPPING' <<<"$snapshot"; then
+    cat "$log"
+    grep -Fq '[image] free_plan=ok' "$log"
+    grep -Fq '[stack] identity_pages=64/64' "$log"
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00060_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[paging\] image start=' "$log"; then exit 1; fi
+    # Failing page must be the very last page of the real loaded image.
+    python3 - "$mode" "$log" <<'PYTEST'
+import re,sys
+from pathlib import Path
+mode,path=sys.argv[1:]
+log=Path(path).read_text()
+m=re.search(r"\[image\] validated base=(0x[0-9a-f]+) end=(0x[0-9a-f]+) page_end=(0x[0-9a-f]+)",log)
+assert m
+base,last=int(m[1],16),int(m[3],16)-4096
+assert last>base
+if mode=="image-map-missing":
+    assert f"[ERROR] [paging] Rejected image identity map: Unmapped({last})" in log
+else:
+    assert f"[ERROR] [paging] Rejected image identity map: Alias {{ va: {last}, pa: {last-4096} }}" in log
+PYTEST
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0

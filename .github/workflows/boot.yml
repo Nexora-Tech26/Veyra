@@ -49,15 +49,17 @@ jobs:
       - run: ./boot.sh --test-reservation-free
       - run: ./boot.sh --test-image-wire
       - run: ./boot.sh --test-image-free
+      - run: ./boot.sh --test-image-map-missing
+      - run: ./boot.sh --test-image-map-alias
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00059-AMD64
+          name: Veyra-Part00060-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00059-AMD64.iso
+            out/Veyra-Part00060-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -80,6 +82,8 @@ jobs:
             out/reservation-free-rejected.log
             out/image-wire-rejected.log
             out/image-free-rejected.log
+            out/image-map-missing-rejected.log
+            out/image-map-alias-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*

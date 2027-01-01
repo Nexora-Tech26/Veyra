@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00059_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00059_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00060_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00060_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00059_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00060_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00059_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00060_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00059_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00060_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -346,3 +346,12 @@ assert f"[image] free_plan=ok pages={np}" in log
 assert f"[image] allocated_outside=true image_free=rejected addr={ib:#x}" in log
 assert log.index("[image] captured") < log.index("[handoff] map_preflight=ok") < log.index("[image] validated") < log.index("[progress] completed=0/7")
 assert log.index("[image] free_plan=ok") < log.index("[image] allocated_outside=true") < log.index("[pmm] allocated=2")
+
+# Every 4 KiB image subpage is translated. Leaf counters count covered
+# subpages (not distinct page-table leaves) and must sum to the PE extent.
+coverage=re.findall(r"\[paging\] image start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) identity_pages=(\d+)/(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) levels=([45]) retained=true",log)
+assert len(coverage)==1,coverage
+ms,me,checked,requested,l4,l2,l1,levels=(int(v,0) for v in coverage[0])
+assert (ms,me)==(ib,ipe) and checked==requested==np and l4+l2+l1==np
+assert all(int(re.search(rf"\[paging\] {area} .* levels=([45])",log)[1])==levels for area in ("code","stack"))
+assert log.index("[image] free_plan=ok") < log.index("[stack] identity_pages=64/64") < log.index("[paging] image start=") < log.index("[pmm] regions=") < log.index("[pmm] allocated=2")

@@ -470,12 +470,12 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     // The inherited UEFI identity map must still be active. Restrict reads
     // to RAM descriptors in the validated map, excluding MMIO and holes.
     let read_entry = |addr: u64| {
-        if addr < 4096 || addr >= (1 << 47) { return None; }
+        if addr < 4096 || addr >= (1 << 47) || addr%8!=0 { return None; }
         let ram = info.map.chunks_exact(info.stride).any(|d| {
             let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
             let start = u64::from_le_bytes(d[8..16].try_into().unwrap());
             let count = u64::from_le_bytes(d[24..32].try_into().unwrap());
-            (1..=7).contains(&kind) && start <= addr && addr < start + count * 4096
+            (1..=7).contains(&kind) && start <= addr && addr+8 <= start + count * 4096
         });
         ram.then(|| core::ptr::read_volatile(addr as *const u64))
     };
@@ -484,21 +484,33 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
     for (name, va) in [("code", velix_entry as *const () as u64), ("stack", sp)] {
         match paging::translate(cr3, five, va, read_entry) {
-            Some((pa, size)) => { mapped += 1; log(Info, "paging", format_args!(
+            Some((pa, size)) if pa==va => { mapped += 1; log(Info, "paging", format_args!(
                 "{} va={:#x} pa={:#x} size={} levels={}", name, va, pa, size, if five {5} else {4})); },
-            None => log(Warn, "paging", format_args!("{} unavailable", name)),
+            _ => log(Warn, "paging", format_args!("{} unavailable or not identity-mapped", name)),
         }
     }
     // Verify every page of the dedicated stack in the inherited address
     // space before physical frame allocation. Guard pages are still mapped.
-    let mut stack_pages=0;
-    for va in (bounds.base..bounds.top).step_by(4096) {
-        if !matches!(paging::translate(cr3,five,va,read_entry),Some((pa,_)) if pa==va) {
-            kernel_stack_error(stack::Error::Range)
+    let stack_coverage=paging::identity_range(bounds.base,bounds.top,|va|paging::translate(cr3,five,va,read_entry))
+        .unwrap_or_else(|_|kernel_stack_error(stack::Error::Range));
+    log(Info,"stack",format_args!("identity_pages={}/{} retained=true",stack_coverage.pages(),stack::BYTES/4096));
+    // Check the whole retained image before creating the physical frame
+    // allocator. Each translation walks the inherited tables read-only.
+    // CI injects a missing/aliased last-page result without modifying a PTE.
+    let last_page=extent.page_end()-image::PAGE;
+    let coverage=paging::identity_range(extent.base(),extent.page_end(),|va|{
+        let translated=paging::translate(cr3,five,va,read_entry);
+        if va==last_page {
+            if cfg!(feature="test-image-map-missing") { return None; }
+            if cfg!(feature="test-image-map-alias") {
+                return translated.map(|(_,size)|(va-image::PAGE,size));
+            }
         }
-        stack_pages+=1;
-    }
-    log(Info,"stack",format_args!("identity_pages={}/{} retained=true",stack_pages,stack::BYTES/4096));
+        translated
+    }).unwrap_or_else(|e|image_mapping_error(e));
+    assert_eq!(coverage.pages(),extent.pages());
+    log(Info,"paging",format_args!("image start={:#x} end={:#x} identity_pages={}/{} leaf4k={} leaf2m={} leaf1g={} levels={} retained=true",
+        extent.base(),extent.page_end(),coverage.pages(),extent.pages(),coverage.leaf4k,coverage.leaf2m,coverage.leaf1g,if five {5} else {4}));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -695,9 +707,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00059_READY\r\n");
+    serial(b"\r\nVEYRA_PART00060_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn image_mapping_error(e:paging::IdentityError)->! {
+    log(Error,"paging",format_args!("Rejected image identity map: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("IMAGE MAPPING ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR IMAGE_MAPPING\r\n");
     stop()
 }
 
