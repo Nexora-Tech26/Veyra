@@ -8,6 +8,7 @@ mod resources;
 mod image;
 mod pe;
 mod protect;
+mod pte;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -672,6 +673,51 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     }
     log(Info,"protection",format_args!("plan=ok ranges={} pages={} rx={} ro={} rw={} unmapped={} entry_points=2 resources={} supervisor_only=true wx=0 wp={} nxe={} applied=false",
         protection.ranges().len(),planned.pages,planned.rx,planned.ro,planned.rw,planned.unmapped,layout.ranges().len(),controls.wp,controls.nxe));
+    // Encode and round-trip real image addresses using the CPU's physical
+    // address width, not the maximal 52-bit architectural field alone.
+    // These are fresh detached words: no writes to inherited tables.
+    let pte_ext=core::arch::x86_64::__cpuid(0x80000000).eax;
+    let addr_eax=if pte_ext>=0x80000008 {core::arch::x86_64::__cpuid(0x80000008).eax}else{0};
+    let nx_edx=if pte_ext>=0x80000001 {core::arch::x86_64::__cpuid(0x80000001).edx}else{0};
+    let nx_supported=nx_edx&(1<<20)!=0;
+    let format=pte::Format::new(addr_eax as u8,nx_supported,controls.nxe).unwrap_or_else(|e|pte_error(e));
+    log(Info,"pte",format_args!("format max_extended={:#x} addr_eax={:#010x} nx_edx={:#010x} physical_bits={} address_mask={:#018x} nx_supported={} nxe={}",
+        pte_ext,addr_eax,nx_edx,format.bits(),format.address_mask(),nx_supported,controls.nxe));
+    let mut image_digest=pte::Digest::new();
+    let mut encoded=0u64;let mut present=0u64;
+    for r in protection.ranges() {
+        let permissions=r.policy.leaf_permissions();
+        let mut digest=pte::Digest::new();
+        let mut first=0;let mut last=0;
+        for va in (r.start..r.end).step_by(4096) {
+            let physical=if cfg!(feature="test-pte-width")&&va==header {
+                1u64<<format.bits()
+            } else if permissions==0 {0} else {va};
+            let word=format.encode_leaf(physical,permissions).unwrap_or_else(|e|pte_error(e));
+            let decoded=format.decode_leaf(word).unwrap_or_else(|e|pte_error(e));
+            if decoded.physical!=physical||decoded.permissions!=permissions {
+                pte_error(pte::Error::RoundTrip(va));
+            }
+            if va==r.start{first=word;}
+            last=word;encoded+=1;present+=(word&1!=0) as u64;
+            digest.observe(va,word);image_digest.observe(va,word);
+        }
+        log(Info,"pte",format_args!("leaf_range start={:#x} end={:#x} policy={} pages={} first={:#018x} last={:#018x} digest={:#018x}",
+            r.start,r.end,r.policy.label(),r.pages(),first,last,digest.value()));
+    }
+    // Exercise non-leaf encodings on every real, already validated table
+    // frame address. These are candidate link words, NOT the live links.
+    let mut table_digest=pte::Digest::new();
+    for (i,f) in hierarchy.frames().iter().enumerate() {
+        let word=format.encode_table(f.base).unwrap_or_else(|e|pte_error(e));
+        let checked=if cfg!(feature="test-pte-link")&&i==0 {word|(1<<7)}else{word};
+        if format.decode_table(checked).unwrap_or_else(|e|pte_error(e))!=f.base {
+            pte_error(pte::Error::RoundTrip(f.base));
+        }
+        table_digest.observe(f.base,checked);
+    }
+    log(Info,"pte",format_args!("encode=ok leaf_words={} present={} absent={} table_samples={} leaf_digest={:#018x} table_digest={:#018x} nonleaf_flags=0x3 active=false",
+        encoded,present,encoded-present,full_count,image_digest.value(),table_digest.value()));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -877,9 +923,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00065_READY\r\n");
+    serial(b"\r\nVEYRA_PART00066_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn pte_error(e:pte::Error)->! {
+    log(Error,"pte",format_args!("Rejected fresh entry: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PTE ENCODING ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR PTE_ENCODING\r\n");
     stop()
 }
 

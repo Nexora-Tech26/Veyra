@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00065)
+# Velix loader handoff ABI v5 (Part 00066)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -356,3 +356,25 @@ the private plan and must halt before physical allocation. No active
 mapping, control register, PAT/cache or A/D attribute is changed. The
 permission bits do not encode physical addresses or define a full PTE;
 the plan is not yet a hardware-enforced address space.
+
+## Checked fresh page-table entry encoding (Part 00066)
+
+The wire/entry ABI is unchanged. Before PMM, the checked encoder takes
+MAXPHYADDR from CPUID.80000008H:EAX[7:0] (32–52), NX capability from
+CPUID.80000001H:EDX[20], and the active EFER.NXE bit. No NX word is
+emitted unless NXE is active and NX is supported. A nonpresent entry is
+exactly zero. Present 4 KiB leaves accept only P, P|NX or P|RW|NX;
+physical addresses must be 4 KiB aligned and fit the reported width.
+Fresh non-leaf links accept only P|RW and a nonzero aligned physical
+address. Any extra bits are rejected (PS, U/S, PAT/cache, A/D, global,
+software, or reserved bits); no physical bits are silently discarded.
+Each planned image word and each already validated inherited table
+frame's candidate link word is independently decoded and compared.
+FNV-1a digests over little-endian pairs (virtual address, leaf word) and
+(table physical address, candidate link word) allow CI to reconstruct
+the complete ordered results. The actual live inherited entries are not
+decoded by this strict fresh-entry format. This is diagnostic only;
+no tables are allocated or modified, no CR3/control transition occurs,
+and cache/PAT, memory encryption and hardware-updated A/D are not modeled.
+CI-only negative variants substitute an out-of-width address or add PS
+to a candidate link, halting before allocation.
