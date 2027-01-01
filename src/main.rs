@@ -398,7 +398,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     let five = cr4 & (1 << 12) != 0;
     let sp: u64;
     asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
-    for (name, va) in [("code", kernel as *const () as u64), ("stack", sp)] {
+    for (name, va) in [("code", velix_entry as *const () as u64), ("stack", sp)] {
         match paging::translate(cr3, five, va, read_entry) {
             Some((pa, size)) => { mapped += 1; log(Info, "paging", format_args!(
                 "{} va={:#x} pa={:#x} size={} levels={}", name, va, pa, size, if five {5} else {4})); },
