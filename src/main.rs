@@ -162,7 +162,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             // The retained map storage stays in the image. Encode its real
             // identity address/capacity, but never trust it as a raw pointer.
             let addr = core::ptr::addr_of!(BUFFER) as u64;
-            let mut wire = match boot::encode_handoff(size,stride,version,checksum,revision,attempt,addr,boot::CAPACITY) {
+            let mut wire = match boot::encode_handoff(size,stride,version,checksum,revision,attempt,addr,boot::CAPACITY,&firmware) {
                 Ok(wire) => wire,
                 Err(e) => {
                     log(Error,"handoff",format_args!("Cannot encode ABI: {:?}",e));
@@ -174,7 +174,9 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             if cfg!(feature = "test-handoff") { wire[8] ^= 1; }
             // Separate negative image: aligned but incorrect backing address.
             if cfg!(feature = "test-address") { wire[48..56].copy_from_slice(&(addr+8).to_le_bytes()); }
-            kernel(wire,firmware,DISPLAY);
+            // Corrupt a firmware revision byte in the isolated CI image.
+            if cfg!(feature = "test-firmware") { wire[boot::FIRMWARE_OFFSET] ^= 1; }
+            kernel(wire,DISPLAY);
         }
         log(
             Warn,
@@ -193,8 +195,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     stop()
 }
 
-unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE],
-    firmware: boot::Firmware, framebuffer: Option<screen::Screen>) -> ! {
+unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE], framebuffer: Option<screen::Screen>) -> ! {
     // Start measuring immediately on entry to the kernel, following ExitBootServices.
     let has_tsc = core::arch::x86_64::__cpuid(1).edx & (1 << 4) != 0;
     let sample = || has_tsc.then(ticks);
@@ -204,7 +205,7 @@ unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE],
     // and is no longer writable by firmware after successful exit. Trust only
     // this local storage, not an address supplied by the handoff header.
     let backing = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),boot::CAPACITY);
-    let info = match boot::BootInfo::from_wire(&wire,backing,firmware,framebuffer) {
+    let info = match boot::BootInfo::from_wire(&wire,backing,framebuffer) {
         Ok(info) => info,
         Err(e) => {
             log(Error,"handoff",format_args!("Rejected ABI: {:?}",e));
@@ -215,6 +216,9 @@ unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE],
     };
     log(Info,"handoff",format_args!("abi={} header_bytes={} map_bytes={} stride={} descriptor_version={} checksum={:#010x} exit_attempt={} map_addr={:#x} capacity={} owner=image-static verified",
         boot::HANDOFF_ABI,boot::HANDOFF_SIZE,info.map.len(),info.stride,info.descriptor_version,info.checksum,info.exit_attempt,info.map.as_ptr() as u64,backing.len()));
+    let fw=&info.firmware;
+    log(Info,"handoff",format_args!("firmware_wire=ok bytes={} vendor_bytes={} revision={:#010x} tables={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
+        boot::FIRMWARE_BYTES,fw.vendor_len(),fw.revision,fw.tables,fw.system.acpi.0,fw.system.acpi.1,fw.system.smbios.0,fw.system.smbios.1));
     if let Some(s) = info.framebuffer { s.draw_progress(0,"Starting kernel"); }
     log(Info,"progress",format_args!("completed=0/7 stage=Start"));
     let advance = |progress: &mut init::Progress, stage: Stage, label: &str| {
@@ -665,7 +669,7 @@ unsafe fn kernel(wire: [u8;boot::HANDOFF_SIZE],
         master == 255 && slave == 255));
     log(Info,"startup",format_args!("milestone=2 status={} stages={}/7 memory={} mappings={}/2 pic_masked={} display={} exit_attempt={} free_pages={}",
         report.status(),report.completed,report.memory_ok,report.mapped,report.pic_masked,report.display,report.exit_attempt,report.free_pages));
-    serial(b"\r\nVEYRA_PART00052_READY\r\n");
+    serial(b"\r\nVEYRA_PART00053_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

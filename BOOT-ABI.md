@@ -1,15 +1,15 @@
-# Velix loader handoff ABI v2 (Part 00052)
+# Velix loader handoff ABI v3 (Part 00053)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
 All integers are unsigned little-endian, offsets are byte offsets, and the
-header is exactly 64 bytes. There is no Rust/C struct layout dependency.
+header is exactly 176 bytes. There is no Rust/C struct layout dependency.
 
 | Offset | Size | Meaning |
 |---:|---:|---|
 | 0 | 8 | ASCII VELIXHOF |
-| 8 | 2 | ABI version = 2 |
-| 10 | 2 | Header bytes = 64 |
+| 8 | 2 | ABI version = 3 |
+| 10 | 2 | Header bytes = 176 |
 | 12 | 4 | Flags = 1 (bit 0: ExitBootServices succeeded; other bits zero) |
 | 16 | 4 | Memory-map bytes, nonzero and at most 128 KiB |
 | 20 | 4 | EFI descriptor stride, at least 40, multiple of 8 |
@@ -22,6 +22,18 @@ header is exactly 64 bytes. There is no Rust/C struct layout dependency.
 | 48 | 8 | Map storage identity-mapped address, nonzero and 8-byte aligned |
 | 56 | 4 | Storage capacity in bytes, multiple of 8, used bytes <= capacity <= 128 KiB |
 | 60 | 4 | Ownership = 1 (retained loader image storage) |
+| 64 | 4 | Firmware revision |
+| 68 | 2 | Vendor byte length (0–64) |
+| 70 | 2 | Firmware flags: bit 0 = truncated; other bits zero |
+| 72 | 8 | Total firmware configuration-table count |
+| 80 | 8 | ACPI RSDP address |
+| 88 | 8 | SMBIOS entry point address |
+| 96 | 1 | Selected ACPI directory GUID version (0 absent, 1 or 2) |
+| 97 | 1 | Selected SMBIOS directory GUID version (0 absent, 2 or 3) |
+| 98 | 6 | Reserved, all zero |
+| 104 | 64 | Sanitized printable ASCII vendor, zero-padded |
+| 168 | 4 | FNV-1a checksum of bytes 64–167 inclusive |
+| 172 | 4 | Reserved, must be zero |
 
 The decoder rejects incorrect length, signatures, versions, flags, reserved
 bits, invalid revisions and attempt counts. The map byte count must be an
@@ -32,17 +44,24 @@ descriptors, including when those descriptors are adjacent or unsorted.
 These types are excluded from the allocator. The native map validator
 also checks descriptor ranges and overlap.
 
-For now storage remains static inside the EFI image (128 KiB) and firmware
-snapshot/framebuffer values are still native Rust data. The kernel constructs
+The firmware extension is independently validated: lengths and truncation
+must agree (a 64-byte capture is marked truncated); the vendor prefix must be
+printable ASCII, padding zero. Version 0 requires a zero address; supported
+versions require nonzero addresses. The configuration-table count must cover
+the number of present directory entries. The extension checksum detects
+accidental changes. No firmware table address is dereferenced during decoding;
+the existing ACPI/SMBIOS parsers validate the target range and structures.
+
+For now storage remains static inside the EFI image (128 KiB), and only the
+optional framebuffer still crosses the boundary as native Rust data. The kernel constructs
 a slice only from the known local buffer, never from wire-provided addresses.
 This does not establish a general external-loader pointer contract or prove
 identity mapping independently. The checksum is an accidental corruption
-check, not cryptographic authentication. ABI v1 is now historical and is
-rejected because the additional bounds are mandatory.
+check, not cryptographic authentication. ABI v1 and v2 are historical and are rejected by this decoder.
 
 CI covers exact offsets, malformed versions/flags/lengths/checksums, capacity,
 null/misaligned/overflowing/mismatched addresses and loader coverage gaps or
 non-loader descriptors. The `--test-handoff` image intentionally supplies an
 unsupported version and `--test-address` supplies an incorrect aligned address
-after ExitBootServices. Both must halt before startup. These injected errors
+after ExitBootServices. The `--test-firmware` image corrupts a firmware revision byte to exercise the independently checked extension. All must halt before startup. These injected errors
 are absent from the published ISO.

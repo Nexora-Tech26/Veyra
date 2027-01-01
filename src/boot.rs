@@ -121,6 +121,68 @@ impl Firmware {
     }
 }
 
+// Firmware extension layout (relative to byte 64 of the handoff):
+// revision:u32, vendor_len:u16, flags:u16, tables:u64, ACPI/SMBIOS
+// addresses:u64 each, versions:u8 each, zero padding:6, vendor:64,
+// checksum:u32 of the preceding 104 bytes, reserved:u32.
+impl Firmware {
+    fn check_wire(&self) -> Result<(),Error> {
+        if self.len > self.vendor.len() || self.truncated != (self.len == self.vendor.len())
+            || self.vendor[..self.len].iter().any(|&b| !(32..=126).contains(&b))
+            || self.vendor[self.len..].iter().any(|&b| b != 0) {
+            return Err(Error::Protocol);
+        }
+        let (av,aa)=self.system.acpi;
+        let (sv,sa)=self.system.smbios;
+        if !matches!((av,aa),(0,0)|(1|2,1..=u64::MAX))
+            || !matches!((sv,sa),(0,0)|(2|3,1..=u64::MAX))
+            || self.tables < usize::from(av != 0)+usize::from(sv != 0) {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
+    fn encode_wire(&self, out: &mut [u8]) -> Result<(),Error> {
+        if out.len() != FIRMWARE_BYTES { return Err(Error::Layout); }
+        self.check_wire()?;
+        out.fill(0);
+        out[..4].copy_from_slice(&self.revision.to_le_bytes());
+        out[4..6].copy_from_slice(&(self.len as u16).to_le_bytes());
+        out[6..8].copy_from_slice(&u16::from(self.truncated).to_le_bytes());
+        out[8..16].copy_from_slice(&(self.tables as u64).to_le_bytes());
+        out[16..24].copy_from_slice(&self.system.acpi.1.to_le_bytes());
+        out[24..32].copy_from_slice(&self.system.smbios.1.to_le_bytes());
+        out[32]=self.system.acpi.0;
+        out[33]=self.system.smbios.0;
+        out[40..104].copy_from_slice(&self.vendor);
+        let checksum=map_checksum(&out[..104]);
+        out[104..108].copy_from_slice(&checksum.to_le_bytes());
+        Ok(())
+    }
+
+    fn decode_wire(wire: &[u8]) -> Result<Self,Error> {
+        if wire.len() != FIRMWARE_BYTES { return Err(Error::Layout); }
+        let u16_at=|i| u16::from_le_bytes(wire[i..i+2].try_into().unwrap());
+        let u32_at=|i| u32::from_le_bytes(wire[i..i+4].try_into().unwrap());
+        let u64_at=|i| u64::from_le_bytes(wire[i..i+8].try_into().unwrap());
+        let flags=u16_at(6);
+        if flags > 1 || wire[34..40].iter().any(|&v|v!=0) || u32_at(108)!=0 {
+            return Err(Error::Protocol);
+        }
+        let f=Self {
+            system: SystemTables { acpi:(wire[32],u64_at(16)), smbios:(wire[33],u64_at(24)) },
+            vendor: wire[40..104].try_into().unwrap(), len:u16_at(4) as usize,
+            truncated:flags==1, revision:u32_at(0),
+            tables:usize::try_from(u64_at(8)).map_err(|_|Error::Layout)?,
+        };
+        f.check_wire()?;
+        if map_checksum(&wire[..104]) != u32_at(104) { return Err(Error::Integrity); }
+        Ok(f)
+    }
+
+    pub fn vendor_len(&self) -> usize { self.len }
+}
+
 pub fn config_ok(base: usize, count: usize) -> bool {
     count == 0 || (base != 0 && base % 8 == 0 &&
         count.checked_mul(24).and_then(|bytes| base.checked_add(bytes)).is_some())
@@ -153,10 +215,12 @@ pub struct BootInfo<'a, F> {
     pub descriptor_version: u32,
 }
 
-// Wire ABI v2: the map storage address, capacity and ownership are explicit.
-// The firmware snapshot and optional screen are still native Rust values.
-pub const HANDOFF_ABI: u16 = 2;
-pub const HANDOFF_SIZE: usize = 64;
+// Wire ABI v3: the firmware snapshot is now encoded too. Only the optional
+// screen remains a native value at the in-image loader/kernel boundary.
+pub const HANDOFF_ABI: u16 = 3;
+pub const HANDOFF_SIZE: usize = 176;
+pub const FIRMWARE_OFFSET: usize = 64;
+pub const FIRMWARE_BYTES: usize = 112;
 const HANDOFF_MAGIC: &[u8; 8] = b"VELIXHOF";
 const EXITED_BOOT_SERVICES: u32 = 1;
 const IMAGE_STATIC: u32 = 1; // backing storage retained by the loader image
@@ -224,23 +288,26 @@ impl Handoff {
 
 // Call only after a successful ExitBootServices. No EFI pointers are encoded.
 pub fn encode_handoff(size: usize, stride: usize, descriptor_version: u32,
-    checksum: u32, uefi_revision: u32, exit_attempt: u32, map_addr: u64, map_capacity: usize)
+    checksum: u32, uefi_revision: u32, exit_attempt: u32, map_addr: u64, map_capacity: usize, firmware: &Firmware)
     -> Result<[u8;HANDOFF_SIZE], Error> {
-    Handoff {
+    let mut wire = Handoff {
         map_bytes: u32::try_from(size).map_err(|_| Error::Layout)?,
         stride: u32::try_from(stride).map_err(|_| Error::Layout)?,
         descriptor_version, checksum, uefi_revision, exit_attempt, map_addr,
         map_capacity: u32::try_from(map_capacity).map_err(|_| Error::Layout)?,
-    }.encode()
+    }.encode()?;
+    firmware.encode_wire(&mut wire[FIRMWARE_OFFSET..])?;
+    Ok(wire)
 }
 
 impl<'a,F> BootInfo<'a,F> {
     // Decode and validate the metadata and the actual supplied bytes before
     // constructing the kernel-side native view. The complete descriptor
     // ranges/overlap are independently validated by validate() later.
-    pub fn from_wire(wire: &[u8], backing: &'a [u8], firmware: Firmware, framebuffer: Option<F>)
+    pub fn from_wire(wire: &[u8], backing: &'a [u8], framebuffer: Option<F>)
         -> Result<Self, Error> {
         let h = Handoff::decode(wire)?;
+        let firmware = Firmware::decode_wire(&wire[FIRMWARE_OFFSET..])?;
         // Compare with trusted kernel-owned backing, never create a slice
         // from the untrusted address. Only the initialized map prefix is used.
         if h.map_capacity as usize != backing.len() { return Err(Error::Layout); }
@@ -471,13 +538,23 @@ mod tests {
     fn wire_layout_and_roundtrip() {
         let mut backing=Backing([0;144]);
         let addr=backing.init();
-        let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144).unwrap();
-        assert_eq!(&wire[..16], b"VELIXHOF\x02\x00\x40\x00\x01\x00\x00\x00");
+        let mut fw=Firmware::capture(42,3,|i| [65,66,0][i]);
+        fw.system.record(ACPI2,0x1000);
+        fw.system.record(SMBIOS3,0x2000);
+        let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144,&fw).unwrap();
+        assert_eq!(&wire[..16], b"VELIXHOF\x03\x00\xb0\x00\x01\x00\x00\x00");
         assert_eq!(&wire[16..28], &[96,0,0,0,48,0,0,0,1,0,0,0]);
         assert_eq!(&wire[32..48], &[0x46,0,2,0,2,0,0,0,2,0,0,0,0,0,0,0]);
         assert_eq!(&wire[48..56], &addr.to_le_bytes());
         assert_eq!(&wire[56..64], &[144,0,0,0,1,0,0,0]);
-        let boot = BootInfo::from_wire(&wire,&backing.0,Firmware::capture(0,0,|_|0),None::<()>).unwrap();
+        assert_eq!(&wire[64..72], &[42,0,0,0,2,0,0,0]);
+        assert_eq!(&wire[96..104], &[2,3,0,0,0,0,0,0]);
+        assert_eq!(&wire[104..106], b"AB");
+        let boot = BootInfo::from_wire(&wire,&backing.0,None::<()>).unwrap();
+        assert_eq!(boot.firmware.label(),"AB");
+        assert_eq!(boot.firmware.revision,42);
+        assert_eq!(boot.firmware.tables,3);
+        assert_eq!((boot.firmware.system.acpi,boot.firmware.system.smbios),((2,0x1000),(3,0x2000)));
         assert_eq!(boot.exit_attempt,2);
         assert_eq!(boot.map.len(),96);
         assert_eq!(boot.validate().unwrap().free_pages,2);
@@ -487,9 +564,10 @@ mod tests {
     fn wire_rejects_bad_metadata_and_buffers() {
         let mut backing=Backing([0;144]);
         let addr=backing.init();
-        let wire=encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,1,addr,144).unwrap();
+        let fw=Firmware::capture(0,0,|_|0);
+        let wire=encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,1,addr,144,&fw).unwrap();
         let decode = |bytes: &[u8], data: &[u8]| {
-            BootInfo::from_wire(bytes,data,Firmware::capture(0,0,|_|0),None::<()>).err()
+            BootInfo::from_wire(bytes,data,None::<()>).err()
         };
         for len in 0..HANDOFF_SIZE { assert_eq!(decode(&wire[..len],&backing.0),Some(Error::Layout)); }
         let mut extra = wire.to_vec();
@@ -513,9 +591,37 @@ mod tests {
         assert_eq!(decode(&wire,&backing.0[..96]),Some(Error::Layout));
         backing.0[48] ^= 1;
         assert_eq!(decode(&wire,&backing.0),Some(Error::Integrity));
-        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1,addr,144),Err(Error::Layout));
-        assert_eq!(encode_handoff(96,48,1,0,0x20046,0,addr,144),Err(Error::Protocol));
-        assert_eq!(encode_handoff(96,48,1,0,0x20046,1,addr,48),Err(Error::Layout));
+        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1,addr,144,&fw),Err(Error::Layout));
+        assert_eq!(encode_handoff(96,48,1,0,0x20046,0,addr,144,&fw),Err(Error::Protocol));
+        assert_eq!(encode_handoff(96,48,1,0,0x20046,1,addr,48,&fw),Err(Error::Layout));
+    }
+
+    #[test]
+    fn firmware_wire_rejects_bad_fields_and_checksum() {
+        let mut wire=[0;FIRMWARE_BYTES];
+        let f=Firmware::capture(0x42,2,|i| [65,66,0][i]);
+        f.encode_wire(&mut wire).unwrap();
+        for offset in [0,40,104] {
+            let mut bad=wire;
+            bad[offset]^=1; // still semantically valid, checksum must fail
+            assert_eq!(Firmware::decode_wire(&bad).err(),Some(Error::Integrity));
+        }
+        for (offset,value) in [(4,65),(6,2),(34,1),(42,1),(108,1),(32,2),(33,3),(16,1),(24,1),(40,0)] {
+            let mut bad=wire;
+            bad[offset]=value;
+            assert_eq!(Firmware::decode_wire(&bad).err(),Some(Error::Protocol),"offset {}",offset);
+        }
+        assert_eq!(Firmware::decode_wire(&wire[..111]).err(),Some(Error::Layout));
+        let long=Firmware::capture(0,0,|_|88);
+        long.encode_wire(&mut wire).unwrap();
+        let decoded=Firmware::decode_wire(&wire).unwrap();
+        assert!(decoded.truncated && decoded.vendor_len()==64);
+        let empty=Firmware::capture(0,0,|_|0);
+        empty.encode_wire(&mut wire).unwrap();
+        assert_eq!(Firmware::decode_wire(&wire).unwrap().label(),"UNKNOWN");
+        let mut invalid=empty;
+        invalid.system.record(ACPI2,1); // table count cannot be zero
+        assert_eq!(invalid.encode_wire(&mut wire),Err(Error::Protocol));
     }
 
     #[test]

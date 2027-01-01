@@ -34,15 +34,16 @@ jobs:
       - run: ./boot.sh --test-retry
       - run: ./boot.sh --test-handoff
       - run: ./boot.sh --test-address
+      - run: ./boot.sh --test-firmware
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00052-AMD64
+          name: Veyra-Part00053-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00052-AMD64.iso
+            out/Veyra-Part00053-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -54,6 +55,7 @@ jobs:
             out/retry.log
             out/handoff-rejected.log
             out/address-rejected.log
+            out/firmware-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*
