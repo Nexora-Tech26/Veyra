@@ -9,16 +9,21 @@ const RX:u64=PRESENT;
 const RO:u64=PRESENT|NX;
 const RW:u64=PRESENT|WRITE|NX;
 const TABLE:u64=PRESENT|WRITE;
+// On a 4 KiB leaf PAT is bit 7 (not the large-page PS meaning).
+const DEVICE_CACHE:u64=(1<<3)|(1<<4)|(1<<7);
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error {
     PhysicalWidth(u8), NxControl, Alignment(u64), Address(u64),
     NullTable, Flags(u64), NxUnavailable, NonPresentAddress(u64), RoundTrip(u64),
+    NullDevice, PatUnavailable, CacheSelector(u8), DevicePolicy(u64),
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Format {bits:u8,mask:u64,nxe:bool}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Leaf {pub physical:u64,pub permissions:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct DeviceLeaf {pub physical:u64,pub selector:u8}
 impl Format {
     // Limit this format to conventional long-mode physical address widths.
     // NXE may only be set if CPUID advertises NX support.
@@ -55,6 +60,33 @@ impl Format {
         // bits are errors, never silently masked to a different address.
         if self.encode_leaf(physical,permissions)?!=word{return Err(Error::RoundTrip(word));}
         Ok(result)
+    }
+    // Distinct codec for detached supervisor RW/NX device leaves.
+    // The caller must separately establish the effective UC/WC policy and
+    // ownership; selector alone cannot prove either. Keep image/table
+    // decoders strict so device cache flags cannot leak into their plan.
+    pub fn encode_device(self,physical:u64,selector:u8,pat:bool)->Result<u64,Error>{
+        if !pat{return Err(Error::PatUnavailable);}
+        if !self.nxe{return Err(Error::NxUnavailable);}
+        if selector>=8{return Err(Error::CacheSelector(selector));}
+        if physical==0{return Err(Error::NullDevice);}
+        self.check_address(physical)?;
+        let cache=((selector as u64&3)<<3)|((selector as u64&4)<<5);
+        Ok(physical|RW|cache)
+    }
+    pub fn decode_device(self,word:u64,pat:bool)->Result<DeviceLeaf,Error>{
+        let physical=word&ARCH_ADDRESS;
+        let flags=word&!ARCH_ADDRESS;
+        // Exact RW/NX supervisor policy plus only the three cache bits.
+        if flags&!DEVICE_CACHE!=RW{return Err(Error::Flags(flags));}
+        let selector=(((flags>>3)&3)|((flags>>5)&4)) as u8;
+        if self.encode_device(physical,selector,pat)?!=word{return Err(Error::RoundTrip(word));}
+        Ok(DeviceLeaf{physical,selector})
+    }
+    pub fn verify_device(self,word:u64,physical:u64,selector:u8,pat:bool)->Result<(),Error>{
+        let leaf=self.decode_device(word,pat)?;
+        if leaf.physical!=physical||leaf.selector!=selector{return Err(Error::DevicePolicy(physical));}
+        Ok(())
     }
     // Supersets of the supervisor leaf permissions: P|RW, U/S=0, NX=0,
     // PS=0. Descendant leaf entries can then restrict write and execution.
@@ -150,6 +182,42 @@ mod tests {
         }
         assert_eq!(f.decode_table((1<<36)|TABLE),Err(Error::Address(1<<36)));
         assert_eq!(f.decode_table(0x1234_5000|TABLE),Ok(0x1234_5000));
+    }
+    #[test] fn device_all_selectors_and_widths(){
+        for width in [32,40,52]{
+            let f=Format::new(width,true,true).unwrap();
+            let pa=(1u64<<width)-PAGE;
+            for (selector,cache) in [0u64,8,16,24,128,136,144,152].into_iter().enumerate(){
+                let selector=selector as u8;
+                let w=f.encode_device(pa,selector,true).unwrap();
+                assert_eq!(w,pa|RW|cache);
+                assert_eq!(f.decode_device(w,true),Ok(DeviceLeaf{physical:pa,selector}));
+                assert_eq!(f.verify_device(w,pa,selector,true),Ok(()));
+                if selector!=0{assert!(f.decode_leaf(w).is_err());}
+                assert!(f.decode_table(w).is_err());
+            }
+        }
+    }
+    #[test] fn device_requires_pat_nx_and_physical_range(){
+        let f=Format::new(40,true,true).unwrap();
+        assert_eq!(f.encode_device(4096,0,false),Err(Error::PatUnavailable));
+        assert_eq!(f.decode_device(4096|RW,false),Err(Error::PatUnavailable));
+        assert_eq!(Format::new(40,true,false).unwrap().encode_device(4096,0,true),Err(Error::NxUnavailable));
+        assert_eq!(f.encode_device(0,0,true),Err(Error::NullDevice));
+        assert_eq!(f.encode_device(4097,0,true),Err(Error::Alignment(4097)));
+        assert_eq!(f.encode_device(1<<40,0,true),Err(Error::Address(1<<40)));
+        assert_eq!(f.encode_device(4096,8,true),Err(Error::CacheSelector(8)));
+    }
+    #[test] fn device_rejects_all_unapproved_flags_and_wrong_policy(){
+        let f=Format::new(40,true,true).unwrap();
+        let w=f.encode_device(0x80000000,7,true).unwrap();
+        for bit in [2,5,6,8,9,10,11,52,53,62]{
+            assert!(matches!(f.decode_device(w|(1u64<<bit),true),Err(Error::Flags(_))));
+        }
+        for required in [1,2,NX]{assert!(matches!(f.decode_device(w&!required,true),Err(Error::Flags(_))));}
+        assert_eq!(f.verify_device(w,0x80000000,6,true),Err(Error::DevicePolicy(0x80000000)));
+        assert_eq!(f.verify_device(w,0x80001000,7,true),Err(Error::DevicePolicy(0x80001000)));
+        assert_eq!(f.decode_device(w|(1<<40),true),Err(Error::Address(0x80000000|(1<<40))));
     }
     #[test] fn digest_is_ordered_little_endian() {
         let mut d=Digest::new();

@@ -81,15 +81,17 @@ jobs:
       - run: ./boot.sh --test-fbmap-alias
       - run: ./boot.sh --test-mtrr-default
       - run: ./boot.sh --test-mtrr-mask
+      - run: ./boot.sh --test-device-flags
+      - run: ./boot.sh --test-device-cache
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00071-AMD64
+          name: Veyra-Part00072-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00071-AMD64.iso
+            out/Veyra-Part00072-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -136,6 +138,8 @@ jobs:
             out/fbmap-alias-rejected.log
             out/mtrr-default-rejected.log
             out/mtrr-mask-rejected.log
+            out/device-flags-rejected.log
+            out/device-cache-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*

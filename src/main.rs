@@ -947,6 +947,52 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         log(Info,"mtrr",format_args!("framebuffer=checked pages={} leaves={} uc={} wc={} wt={} wp={} wb={} unresolved={} candidate_selector={} candidate_type={} model=architectural-subset bsp_only=true cr3_before={:#x} cr3_after={:#x} applied=false",
             fb.pages(),tally.leaves,tally.counts[0],tally.counts[1],tally.counts[4],tally.counts[5],tally.counts[6],tally.unresolved,
             candidate_selector,candidate_type,cr3,cache_cr3));
+        // Produce and re-decode all detached 4 KiB device words. A policy
+        // candidate from the prior stage is necessary, never sufficient to
+        // install a mapping. The old leaf selector must agree on every page.
+        if let Some((selector,kind))=tally.candidate(){
+            if !matches!(kind,0|1)||!pat_supported||selector>=8||
+                cov.selectors[selector as usize]!=fb.pages(){
+                device_pte_error(pte::Error::DevicePolicy(fb.page_start));
+            }
+            let mut digest=pte::Digest::new();
+            let mut count=0u64;
+            let mut first=0u64;
+            let mut last=0u64;
+            for va in (fb.page_start..fb.page_end).step_by(4096){
+                let d=paging::translate_detail(cr3,five,va,read_entry)
+                    .unwrap_or_else(||device_pte_error(pte::Error::DevicePolicy(va)));
+                if d.mapping.physical!=va||d.selector!=selector{
+                    device_pte_error(pte::Error::DevicePolicy(va));
+                }
+                let candidate=format.encode_device(va,selector,pat_supported)
+                    .unwrap_or_else(|e|device_pte_error(e));
+                // Test-only corruption of the last detached word. Neither
+                // the active nor the inactive hierarchy is mutated.
+                let word=if va==fb.page_end-4096&&cfg!(feature="test-device-flags"){
+                    candidate|4
+                }else if va==fb.page_end-4096&&cfg!(feature="test-device-cache"){
+                    candidate^8
+                }else{candidate};
+                if word!=candidate{
+                    log(Info,"device-pte",format_args!("inject va={:#x} original={:#018x} word={:#018x}",va,candidate,word));
+                }
+                format.verify_device(word,va,selector,pat_supported)
+                    .unwrap_or_else(|e|device_pte_error(e));
+                if count==0{first=word;}
+                last=word;
+                count+=1;
+                digest.observe(va,word);
+            }
+            if count!=fb.pages(){device_pte_error(pte::Error::DevicePolicy(fb.page_start));}
+            let device_cr3:u64;
+            asm!("mov {}, cr3",out(reg)device_cr3,options(nomem,nostack,preserves_flags));
+            if device_cr3!=cr3{fbmap_error(fbmap::Error::ActiveRootChanged);}
+            log(Info,"device-pte",format_args!("encode=ok start={:#x} end={:#x} pages={} selector={} effective_type={} first={:#018x} last={:#018x} digest={:#018x} supervisor_rw_nx=true detached=true cr3_before={:#x} cr3_after={:#x} applied=false",
+                fb.page_start,fb.page_end,count,selector,kind,first,last,digest.value(),cr3,device_cr3));
+        }else{
+            log(Info,"device-pte",format_args!("skipped=no-cache-candidate applied=false"));
+        }
     }else{
         log(Info,"fbmap",format_args!("absent=true applied=false"));
     }
@@ -1162,9 +1208,15 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00071_READY\r\n");
+    serial(b"\r\nVEYRA_PART00072_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn device_pte_error(e:pte::Error)->! {
+    log(Error,"device-pte",format_args!("Rejected device word: {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR DEVICE_PTE\r\n");
     stop()
 }
 

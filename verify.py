@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00071_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00071_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00072_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00072_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00071_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00072_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00071_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00072_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00071_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00072_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -731,3 +731,18 @@ assert tuple(int(x,0) for x in summary[0])==expected_summary
 assert sum(totals.values())==fpages
 assert "[mtrr] inject" not in log
 assert log.index("[fbmap] coverage=ok") < log.index("[mtrr] support=") < log.index("[mtrr] framebuffer=checked") < log.index("[pmm] regions=")
+
+# Recreate detached device words from the independently resolved candidate.
+devices=re.findall(r"\[device-pte\] encode=ok start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) selector=(\d+) effective_type=(\d+) first=(0x[0-9a-f]+) last=(0x[0-9a-f]+) digest=(0x[0-9a-f]+) supervisor_rw_nx=true detached=true cr3_before=(0x[0-9a-f]+) cr3_after=(0x[0-9a-f]+) applied=false",log)
+if candidate_sel==255:
+    assert not devices and log.count("[device-pte] skipped=no-cache-candidate applied=false")==1
+else:
+    assert len(devices)==1 and candidate_ty in (0,1) and haspat=="true"
+    assert "[device-pte] skipped=" not in log
+    cache_flags=(0,8,16,24,128,136,144,152)[candidate_sel]
+    pairs=[(va,va|(1<<63)|3|cache_flags) for va in range(fbase,fpageend,4096)]
+    assert len(pairs)==fpages
+    expected=(fbase,fpageend,fpages,candidate_sel,candidate_ty,pairs[0][1],pairs[-1][1],pte_digest(pairs),cr3,cr3)
+    assert tuple(int(v,0) for v in devices[0])==expected
+assert "[device-pte] inject" not in log
+assert log.index("[mtrr] framebuffer=checked") < log.index("[device-pte] ") < log.index("[pmm] regions=")

@@ -403,3 +403,8 @@ Wire ABI remains v5 (272 bytes). The reconstructed framebuffer retains the origi
 ## Part 00071 — architectural cache-type inventory
 
 Wire ABI remains v5 (272 bytes). After framebuffer ownership and identity validation, read IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, supported fixed registers and bounded variable pairs on the boot processor if CPUID advertises MSR/MTRR. Validate active types, reserved bits, physical width and contiguous aligned valid ranges; ignore payload of invalid pairs. Resolve fixed/default/variable precedence across complete inherited leaf extents. Combine with the retained IA32_PAT entry using a conservative common architectural subset, and only designate a uniform UC/WC candidate with an unchanged single selector. Unresolved/mixed or WB/WP/WT results are not device-map candidates; other aliases, vendor extensions and AP state remain pending. No cache-control or active/inactive table writes.
+
+
+## Part 00072 — checked device leaf encoding
+
+Wire ABI remains v5 (272 bytes). Separate fresh 4 KiB device-leaf codec admits only present supervisor RW/NX plus explicit PWT/PCD/PAT bits under CPU physical-width, NXE and PAT gates. Preserve the inherited selector only when the previous cache inventory establishes a uniform UC/WC candidate. Verify every detached word against its framebuffer identity address and selector, count and digest; no candidate means skip. Image/table codec strictness is unchanged, and no new mappings or cache controls are installed.
