@@ -568,6 +568,28 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     hierarchy.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_hierarchy))
         .unwrap_or_else(|e|hierarchy_error(e.into()));
     log(Info,"paging",format_args!("hierarchy_free_plan=ok frames={}",full_count));
+    // Inspect permissions on every image subpage without touching CR3/PTEs.
+    let flags:u64;
+    asm!("pushfq","pop {}",out(reg) flags,options(preserves_flags));
+    let controls=paging::Controls::from_registers(cr0,cr4,efer,flags);
+    log(Info,"paging",format_args!("permission_controls wp={} nxe={} smep={} smap={} ac={} pke={} pks={} rflags={:#x}",
+        controls.wp,controls.nxe,controls.smep,controls.smap,controls.ac,controls.pke,controls.pks,flags));
+    let heap_base=core::ptr::addr_of!(EARLY_HEAP) as u64;
+    let heap_end=heap_base+core::mem::size_of::<HeapStorage>() as u64;
+    let ps=paging::audit_permissions(extent.base(),extent.page_end(),controls,|va|{
+        let mut m=paging::translate_flags(cr3,five,va,read_entry)?;
+        // Separate negative variants substitute only lookup results.
+        if cfg!(feature="test-permission-code") && va==kernel_ip&!4095 {m.nx=true;}
+        if cfg!(feature="test-permission-stack") && va==bounds.base {m.writable=false;}
+        Some(m)
+    },|va|paging::Required{
+        execute:va==kernel_ip&!4095 || va==loader_ip&!4095,
+        write:(bounds.base..bounds.top).contains(&va)||(heap_base..heap_end).contains(&va),
+    }).unwrap_or_else(|e|permission_error(e));
+    log(Info,"paging",format_args!("permissions pages={} pte_write={} user={} executable={} nx={} writable_executable={} supervisor_read={} supervisor_write={} supervisor_exec={} user_write={} user_exec={}",
+        ps.pages,ps.pte_write,ps.user,ps.executable,ps.pages-ps.executable,ps.wx,ps.supervisor_read,ps.supervisor_write,ps.supervisor_exec,ps.user_write,ps.user_exec));
+    log(Info,"paging",format_args!("permission_roles=ok code_pages={} data_pages={} stack_pages={} heap_pages={}",
+        ps.code_pages,ps.data_pages,(bounds.top-bounds.base)/4096,(heap_end-heap_base)/4096));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -773,9 +795,15 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00062_READY\r\n");
+    serial(b"\r\nVEYRA_PART00063_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn permission_error(e:paging::PermissionError)->! {
+    log(Error,"paging",format_args!("Rejected image permissions: {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR IMAGE_PERMISSION\r\n");
     stop()
 }
 

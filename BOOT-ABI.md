@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00062)
+# Velix loader handoff ABI v5 (Part 00063)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -301,3 +301,18 @@ Neither changes the firmware tables, CR3 or the real free plan. The census
 is bounded and rejects unsupported recursive mappings; it does not yet
 validate every architectural reserved bit or effective access permission,
 or prove the inherited direct physical-address access assumption.
+
+## Inherited image permission audit (Part 00063)
+
+The wire/entry ABI is unchanged. After the hierarchy free-plan gate, the
+kernel walks each image subpage again, merging ancestor R/W and U/S bits
+with AND and NX with OR. For the current supervisor context it models WP,
+NXE, SMEP, SMAP and AC; enabled PKE/PKS are rejected rather than modeled.
+Both entry-point pages must be executable, and every dedicated stack and
+early heap page must permit supervisor data reads and writes. The report
+counts page-table writable, user-accessible, executable, W+X and modeled
+supervisor/user access, rather than distinct leaves. W+X and user-page
+counts are diagnostic, not rejected by policy. The two negative variants
+substitute a permission in a lookup result only, neither modifies a PTE.
+The check does not validate all reserved bits, model other processor
+restrictions, enforce W^X, or replace the firmware tables.

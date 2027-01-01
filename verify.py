@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00062_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00062_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00063_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00063_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00062_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00063_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00062_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00063_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00062_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00063_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -397,3 +397,27 @@ assert f"[paging] hierarchy_free_plan=ok frames={hf}" in log
 assert f"[paging] hierarchy_allocated_outside=true hierarchy_free=rejected frames={hf}" in log
 assert log.index("[paging] table_free_plan=ok") < log.index("[paging] hierarchy root=") < log.index("[paging] hierarchy_free_plan=ok") < log.index("[pmm] regions=")
 assert log.index("[paging] hierarchy_allocated_outside=true") < log.index("[pmm] allocated=2")
+
+# Effective permissions are evaluated for all image subpages before PMM.
+controls=re.findall(r"\[paging\] permission_controls wp=(true|false) nxe=(true|false) smep=(true|false) smap=(true|false) ac=(true|false) pke=(true|false) pks=(true|false) rflags=(0x[0-9a-f]+)",log)
+assert len(controls)==1
+wp,nxe,smep,smap,ac,pke,pks=(v=="true" for v in controls[0][:7])
+cr0,cr3,cr4,efer=(int(v,16) for v in re.search(r"CR0=(0x[0-9a-f]+) CR3=(0x[0-9a-f]+) CR4=(0x[0-9a-f]+) EFER=(0x[0-9a-f]+)",log).groups())
+assert (wp,nxe,smep,smap,ac,pke,pks)==tuple(bool(v) for v in (cr0&(1<<16),efer&(1<<11),cr4&(1<<20),cr4&(1<<21),int(controls[0][7],16)&(1<<18),cr4&(1<<22),cr4&(1<<24)))
+assert not pke and not pks
+perm=re.findall(r"\[paging\] permissions pages=(\d+) pte_write=(\d+) user=(\d+) executable=(\d+) nx=(\d+) writable_executable=(\d+) supervisor_read=(\d+) supervisor_write=(\d+) supervisor_exec=(\d+) user_write=(\d+) user_exec=(\d+)",log)
+assert len(perm)==1
+pn,pw,pu,px,pnx,pwx,sr,sw,sx,uw,ux=map(int,perm[0])
+assert pn==np and px+pnx==pn and all(0<=v<=pn for v in (pw,pu,px,pnx,pwx,sr,sw,sx,uw,ux))
+assert max(0,pw+px-pn)<=pwx<=min(pw,px)
+assert max(0,pu+pw-pn)<=uw<=min(pu,pw)
+assert max(0,pu+px-pn)<=ux<=min(pu,px)
+assert sr==(pn-pu if smap and not ac else pn)
+assert sw==(pw-uw if wp and smap and not ac else pw if wp else sr)
+assert sx==px-(ux if smep else 0)
+assert nxe or pnx==0
+roles=re.findall(r"\[paging\] permission_roles=ok code_pages=(\d+) data_pages=(\d+) stack_pages=(\d+) heap_pages=(\d+)",log)
+assert len(roles)==1
+cp,dp,sp,hp=map(int,roles[0])
+assert cp==len({li//page,ki//page}) and (dp,sp,hp)==(80,64,16) and cp<=sx and dp<=sw
+assert log.index("[paging] hierarchy_free_plan=ok") < log.index("[paging] permission_controls") < log.index("[paging] permissions pages=") < log.index("[paging] permission_roles=ok") < log.index("[pmm] regions=")

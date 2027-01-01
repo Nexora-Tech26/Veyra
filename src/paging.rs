@@ -1,25 +1,41 @@
 //! Inspect active AMD64 mappings without editing them.
 const MASK: u64 = 0x000f_ffff_ffff_f000;
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Mapping {
+    pub physical:u64, pub size:u64,
+    pub writable:bool, pub user:bool, pub nx:bool,
+}
+
 pub fn translate(cr3: u64, la57: bool, va: u64,
-                 mut read: impl FnMut(u64) -> Option<u64>) -> Option<(u64, u64)> {
+                 read: impl FnMut(u64) -> Option<u64>) -> Option<(u64, u64)> {
+    translate_flags(cr3,la57,va,read).map(|m|(m.physical,m.size))
+}
+
+pub fn translate_flags(cr3:u64,la57:bool,va:u64,
+                       mut read:impl FnMut(u64)->Option<u64>)->Option<Mapping> {
     let levels = if la57 { 5 } else { 4 };
     let extend = 64 - (12 + 9 * levels);
     if (((va << extend) as i64) >> extend) as u64 != va {
         return None;
     }
     let mut table = cr3 & MASK;
+    let (mut writable,mut user,mut nx)=(true,true,false);
     for level in (1..=levels).rev() {
         let shift = 12 + 9 * (level - 1);
         let entry = read(table + ((va >> shift) & 511) * 8)?;
         if entry & 1 == 0 { return None; }
+        // Every traversed level constrains access, including huge leaves.
+        writable &= entry & 2 != 0;
+        user &= entry & 4 != 0;
+        nx |= entry & (1u64<<63) != 0;
         table = entry & MASK;
         if level == 1 || entry & 128 != 0 {
             if level > 3 { return None; }
             let size = 1u64 << shift;
             // Large pages use bit 12 for PAT, not the physical address.
             if table & (size - 1) & !0x1000 != 0 { return None; }
-            return Some(((table & !(size - 1)) | (va & (size - 1)), size));
+            return Some(Mapping{physical:(table & !(size-1))|(va&(size-1)),size,writable,user,nx});
         }
     }
     None
@@ -478,4 +494,114 @@ fn hierarchy_fails_closed_at_capacity() {
         &mut |_|panic!("capacity read")),Err(HierarchyError::Table(TableError::Capacity)));
     assert_eq!(h.frames().len(),HIERARCHY_CAPACITY);
     assert_eq!(h.stats.shared,1);
+}
+
+// Audit ordinary paging access in the current CPL0 context. Protection
+// keys are not modeled: reject an enabled PKE/PKS rather than infer access.
+#[derive(Clone,Copy,Debug)]
+pub struct Controls { pub wp:bool,pub nxe:bool,pub smep:bool,pub smap:bool,pub ac:bool,pub pke:bool,pub pks:bool }
+impl Controls {
+    pub fn from_registers(cr0:u64,cr4:u64,efer:u64,rflags:u64)->Self {
+        Self{wp:cr0&(1<<16)!=0,nxe:efer&(1<<11)!=0,smep:cr4&(1<<20)!=0,
+            smap:cr4&(1<<21)!=0,ac:rflags&(1<<18)!=0,pke:cr4&(1<<22)!=0,pks:cr4&(1<<24)!=0}
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum PermissionError {
+    Range, UnsupportedKeys, Unmapped(u64), Alias(u64), InvalidLeaf(u64),
+    NxWithoutNxe(u64), RequiredRead(u64), RequiredWrite(u64), RequiredExecute(u64),
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct PermissionStats {
+    pub pages:u64,pub pte_write:u64,pub user:u64,pub executable:u64,pub wx:u64,
+    pub supervisor_read:u64,pub supervisor_write:u64,pub supervisor_exec:u64,
+    pub user_write:u64,pub user_exec:u64,pub code_pages:u64,pub data_pages:u64,
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct Required { pub execute:bool,pub write:bool }
+
+pub fn audit_permissions(start:u64,end:u64,c:Controls,
+    mut lookup:impl FnMut(u64)->Option<Mapping>,
+    mut required:impl FnMut(u64)->Required)->Result<PermissionStats,PermissionError> {
+    use PermissionError::*;
+    if start==0 || start>=end || start%4096!=0 || end%4096!=0 {return Err(Range);}
+    if c.pke||c.pks {return Err(UnsupportedKeys);}
+    let mut s=PermissionStats::default();
+    for va in (start..end).step_by(4096) {
+        let m=lookup(va).ok_or(Unmapped(va))?;
+        if m.physical!=va{return Err(Alias(va));}
+        if !matches!(m.size,4096|0x20_0000|0x4000_0000){return Err(InvalidLeaf(va));}
+        if m.nx&&!c.nxe{return Err(NxWithoutNxe(va));}
+        let exec=!m.nx;
+        let sr=!m.user||!c.smap||c.ac;
+        let sw=sr&&(m.writable||!c.wp);
+        let sx=exec&&(!m.user||!c.smep);
+        let r=required(va);
+        if r.execute&&!sx{return Err(RequiredExecute(va));}
+        if r.write&&!sr{return Err(RequiredRead(va));}
+        if r.write&&!sw{return Err(RequiredWrite(va));}
+        s.pages+=1;s.pte_write+=m.writable as u64;s.user+=m.user as u64;
+        s.executable+=exec as u64;s.wx+=(m.writable&&exec) as u64;
+        s.supervisor_read+=sr as u64;s.supervisor_write+=sw as u64;s.supervisor_exec+=sx as u64;
+        s.user_write+=(m.user&&m.writable) as u64;s.user_exec+=(m.user&&exec) as u64;
+        s.code_pages+=r.execute as u64;s.data_pages+=r.write as u64;
+    }
+    Ok(s)
+}
+
+#[test]
+fn permissions_accumulate_across_levels_and_large_leaves() {
+    for five in [false,true] {
+        let count=if five{5}else{4};
+        for restricted in 0..count {
+            let mut i=0;
+            let m=translate_flags(0x1000,five,0,|_|{
+                let bits=if i==restricted {1|(1u64<<63)}else{7};
+                i+=1;Some((i as u64+1)*4096|bits)
+            }).unwrap();
+            assert!(!m.writable&&!m.user&&m.nx);
+            assert_eq!(i,count);
+        }
+    }
+    for (path,size) in [(vec![0x2007,0x3005,0x20_0087],0x20_0000),
+                        (vec![0x2003,0x4000_0087|(1u64<<63)],0x4000_0000)] {
+        let mut path=path.into_iter();
+        let m=translate_flags(4096,false,0,|_|path.next()).unwrap();
+        assert_eq!(m.size,size);
+        if size==0x20_0000 {assert!(!m.writable&&m.user&&!m.nx);}
+        else {assert!(m.writable&&!m.user&&m.nx);}
+    }
+}
+
+#[test]
+fn permission_controls_and_required_roles() {
+    let c=Controls::from_registers(1<<16,(1<<20)|(1<<21),1<<11,0);
+    let req=Required{execute:true,write:true};
+    let map=|va|Mapping{physical:va,size:4096,writable:true,user:false,nx:false};
+    let m=audit_permissions(4096,8192,c,|v|Some(map(v)),|_|req).unwrap();
+    assert_eq!((m.pages,m.wx,m.supervisor_write,m.supervisor_exec,m.user_exec),(1,1,1,1,0));
+    let user=|v|Some(Mapping{user:true,..map(v)});
+    assert_eq!(audit_permissions(4096,8192,c,user,|_|req),Err(PermissionError::RequiredExecute(4096)));
+    assert_eq!(audit_permissions(4096,8192,c,user,|_|Required{write:true,execute:false}),Err(PermissionError::RequiredRead(4096)));
+    let m=audit_permissions(4096,8192,Controls{smep:false,ac:true,..c},user,|_|req).unwrap();
+    assert_eq!((m.supervisor_read,m.user_write,m.user_exec),(1,1,1));
+    let ro=|v|Some(Mapping{writable:false,..map(v)});
+    assert_eq!(audit_permissions(4096,8192,c,ro,|_|req),Err(PermissionError::RequiredWrite(4096)));
+    assert_eq!(audit_permissions(4096,8192,Controls{wp:false,..c},ro,|_|req).unwrap().supervisor_write,1);
+    let nx=|v|Some(Mapping{nx:true,..map(v)});
+    assert_eq!(audit_permissions(4096,8192,c,nx,|_|req),Err(PermissionError::RequiredExecute(4096)));
+    assert_eq!(audit_permissions(4096,8192,Controls{nxe:false,..c},nx,|_|Required::default()),Err(PermissionError::NxWithoutNxe(4096)));
+    assert_eq!(audit_permissions(4096,8192,Controls{pke:true,..c},|_|panic!(),|_|req),Err(PermissionError::UnsupportedKeys));
+}
+
+#[test]
+fn permission_audit_visits_every_subpage_and_stops_before_success() {
+    let c=Controls::from_registers(1<<16,0,1<<11,0);
+    let mut next=4096;
+    let s=audit_permissions(4096,16384,c,|va|{
+        assert_eq!(va,next);next+=4096;
+        Some(Mapping{physical:va,size:0x20_0000,writable:va!=8192,user:false,nx:va==12288})
+    },|_|Required::default()).unwrap();
+    assert_eq!((s.pages,s.pte_write,s.executable,s.wx,next),(3,2,2,1,16384));
+    assert_eq!(audit_permissions(4096,16384,c,|va|(va!=12288).then_some(Mapping{physical:va,size:4096,writable:true,user:false,nx:false}),|_|Required::default()),Err(PermissionError::Unmapped(12288)));
 }
