@@ -153,13 +153,13 @@ pub struct BootInfo<'a, F> {
     pub descriptor_version: u32,
 }
 
-// Wire ABI v1. The bytes are independent of Rust padding, pointer width,
-// and enum layout. This first version describes the map; the map slice,
-// firmware snapshot and optional screen are still passed in-process.
-pub const HANDOFF_ABI: u16 = 1;
-pub const HANDOFF_SIZE: usize = 48;
+// Wire ABI v2: the map storage address, capacity and ownership are explicit.
+// The firmware snapshot and optional screen are still native Rust values.
+pub const HANDOFF_ABI: u16 = 2;
+pub const HANDOFF_SIZE: usize = 64;
 const HANDOFF_MAGIC: &[u8; 8] = b"VELIXHOF";
 const EXITED_BOOT_SERVICES: u32 = 1;
+const IMAGE_STATIC: u32 = 1; // backing storage retained by the loader image
 
 #[derive(Debug, PartialEq, Eq)]
 struct Handoff {
@@ -169,6 +169,8 @@ struct Handoff {
     checksum: u32,
     uefi_revision: u32,
     exit_attempt: u32,
+    map_addr: u64,
+    map_capacity: u32,
 }
 
 impl Handoff {
@@ -176,7 +178,12 @@ impl Handoff {
         if self.uefi_revision >> 16 < 2 || !(1..=EXIT_LIMIT).contains(&self.exit_attempt) {
             return Err(Error::Protocol);
         }
-        map_layout(self.map_bytes as usize, self.stride as usize, self.descriptor_version)
+        map_layout(self.map_bytes as usize, self.stride as usize, self.descriptor_version)?;
+        if self.map_capacity as usize > CAPACITY || self.map_capacity % 8 != 0
+            || self.map_bytes > self.map_capacity { return Err(Error::Layout); }
+        if self.map_addr == 0 || self.map_addr % 8 != 0
+            || self.map_addr.checked_add(self.map_capacity as u64).is_none() { return Err(Error::Range); }
+        Ok(())
     }
 
     fn decode(wire: &[u8]) -> Result<Self, Error> {
@@ -185,12 +192,13 @@ impl Handoff {
         let u32_at = |p| u32::from_le_bytes(wire[p..p+4].try_into().unwrap());
         if &wire[..8] != HANDOFF_MAGIC || u16_at(8) != HANDOFF_ABI
             || u16_at(10) as usize != HANDOFF_SIZE || u32_at(12) != EXITED_BOOT_SERVICES
-            || u32_at(40) != VERSION || u32_at(44) != 0 {
+            || u32_at(40) != VERSION || u32_at(44) != 0 || u32_at(60) != IMAGE_STATIC {
             return Err(Error::Protocol);
         }
         let h = Self {
             map_bytes: u32_at(16), stride: u32_at(20), descriptor_version: u32_at(24),
             checksum: u32_at(28), uefi_revision: u32_at(32), exit_attempt: u32_at(36),
+            map_addr: u64::from_le_bytes(wire[48..56].try_into().unwrap()), map_capacity: u32_at(56),
         };
         h.check()?;
         Ok(h)
@@ -207,17 +215,22 @@ impl Handoff {
             let at = 12+i*4;
             wire[at..at+4].copy_from_slice(&word.to_le_bytes());
         }
+        wire[48..56].copy_from_slice(&self.map_addr.to_le_bytes());
+        wire[56..60].copy_from_slice(&self.map_capacity.to_le_bytes());
+        wire[60..64].copy_from_slice(&IMAGE_STATIC.to_le_bytes());
         Ok(wire)
     }
 }
 
 // Call only after a successful ExitBootServices. No EFI pointers are encoded.
 pub fn encode_handoff(size: usize, stride: usize, descriptor_version: u32,
-    checksum: u32, uefi_revision: u32, exit_attempt: u32) -> Result<[u8;HANDOFF_SIZE], Error> {
+    checksum: u32, uefi_revision: u32, exit_attempt: u32, map_addr: u64, map_capacity: usize)
+    -> Result<[u8;HANDOFF_SIZE], Error> {
     Handoff {
         map_bytes: u32::try_from(size).map_err(|_| Error::Layout)?,
         stride: u32::try_from(stride).map_err(|_| Error::Layout)?,
-        descriptor_version, checksum, uefi_revision, exit_attempt,
+        descriptor_version, checksum, uefi_revision, exit_attempt, map_addr,
+        map_capacity: u32::try_from(map_capacity).map_err(|_| Error::Layout)?,
     }.encode()
 }
 
@@ -225,11 +238,16 @@ impl<'a,F> BootInfo<'a,F> {
     // Decode and validate the metadata and the actual supplied bytes before
     // constructing the kernel-side native view. The complete descriptor
     // ranges/overlap are independently validated by validate() later.
-    pub fn from_wire(wire: &[u8], map: &'a [u8], firmware: Firmware, framebuffer: Option<F>)
+    pub fn from_wire(wire: &[u8], backing: &'a [u8], firmware: Firmware, framebuffer: Option<F>)
         -> Result<Self, Error> {
         let h = Handoff::decode(wire)?;
-        if h.map_bytes as usize != map.len() { return Err(Error::Layout); }
+        // Compare with trusted kernel-owned backing, never create a slice
+        // from the untrusted address. Only the initialized map prefix is used.
+        if h.map_capacity as usize != backing.len() { return Err(Error::Layout); }
+        if h.map_addr != backing.as_ptr() as u64 { return Err(Error::Range); }
+        let map = backing.get(..h.map_bytes as usize).ok_or(Error::Layout)?;
         if map_checksum(map) != h.checksum { return Err(Error::Integrity); }
+        map_in_loader(map,h.stride as usize,h.map_addr,h.map_capacity as u64)?;
         Ok(Self {
             version: VERSION, firmware, uefi_revision: h.uefi_revision,
             exit_attempt: h.exit_attempt, checksum: h.checksum, framebuffer, map,
@@ -315,6 +333,27 @@ fn range(d: &[u8]) -> Result<core::ops::Range<u64>, Error> {
         .and_then(|n| start.checked_add(n))
         .ok_or(Error::Range)?;
     Ok(start..end)
+}
+
+// Prove every byte of the retained backing range is covered by one or
+// more EFI LoaderCode/LoaderData descriptors. These are excluded from the
+// physical allocator. Validated metadata bounds the scan; each pass advances.
+fn map_in_loader(map: &[u8], stride: usize, address: u64, capacity: u64) -> Result<(),Error> {
+    let end = address.checked_add(capacity).ok_or(Error::Range)?;
+    if capacity == 0 { return Err(Error::Range); }
+    let mut cursor = address;
+    while cursor < end {
+        let mut next = cursor;
+        for d in map.chunks_exact(stride) {
+            let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
+            if kind != 1 && kind != 2 { continue; }
+            let r = range(d)?;
+            if r.start <= cursor && cursor < r.end { next = next.max(r.end); }
+        }
+        if next == cursor { return Err(Error::Range); }
+        cursor = next.min(end);
+    }
+    Ok(())
 }
 
 impl<F> BootInfo<'_, F> {
@@ -413,45 +452,85 @@ mod tests {
         d[24..32].copy_from_slice(&pages.to_le_bytes());
         d
     }
+    // Use real aligned backing, and describe its page range as LoaderData.
+    #[repr(align(8))]
+    struct Backing([u8; 144]);
+
+    impl Backing {
+        fn init(&mut self) -> u64 {
+            let addr=self.0.as_ptr() as u64;
+            let start=addr & !4095;
+            let pages=(addr-start+self.0.len() as u64+4095)/4096;
+            self.0[..48].copy_from_slice(&entry(2,start,pages));
+            self.0[48..96].copy_from_slice(&entry(7,0x100000,2));
+            addr
+        }
+    }
+
     #[test]
     fn wire_layout_and_roundtrip() {
-        let map = entry(7, 0x100000, 2);
-        let wire = encode_handoff(map.len(),48,1,map_checksum(&map),0x20046,2).unwrap();
-        assert_eq!(&wire[..16], b"VELIXHOF\x01\x00\x30\x00\x01\x00\x00\x00");
-        assert_eq!(&wire[16..28], &[48,0,0,0,48,0,0,0,1,0,0,0]);
+        let mut backing=Backing([0;144]);
+        let addr=backing.init();
+        let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144).unwrap();
+        assert_eq!(&wire[..16], b"VELIXHOF\x02\x00\x40\x00\x01\x00\x00\x00");
+        assert_eq!(&wire[16..28], &[96,0,0,0,48,0,0,0,1,0,0,0]);
         assert_eq!(&wire[32..48], &[0x46,0,2,0,2,0,0,0,2,0,0,0,0,0,0,0]);
-        let boot = BootInfo::from_wire(&wire,&map,Firmware::capture(0,0,|_|0),None::<()>).unwrap();
+        assert_eq!(&wire[48..56], &addr.to_le_bytes());
+        assert_eq!(&wire[56..64], &[144,0,0,0,1,0,0,0]);
+        let boot = BootInfo::from_wire(&wire,&backing.0,Firmware::capture(0,0,|_|0),None::<()>).unwrap();
         assert_eq!(boot.exit_attempt,2);
+        assert_eq!(boot.map.len(),96);
         assert_eq!(boot.validate().unwrap().free_pages,2);
     }
 
     #[test]
     fn wire_rejects_bad_metadata_and_buffers() {
-        let map = entry(7,0x100000,1);
-        let wire = encode_handoff(map.len(),48,1,map_checksum(&map),0x20046,1).unwrap();
+        let mut backing=Backing([0;144]);
+        let addr=backing.init();
+        let wire=encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,1,addr,144).unwrap();
         let decode = |bytes: &[u8], data: &[u8]| {
             BootInfo::from_wire(bytes,data,Firmware::capture(0,0,|_|0),None::<()>).err()
         };
-        for len in 0..HANDOFF_SIZE { assert_eq!(decode(&wire[..len],&map),Some(Error::Layout)); }
+        for len in 0..HANDOFF_SIZE { assert_eq!(decode(&wire[..len],&backing.0),Some(Error::Layout)); }
         let mut extra = wire.to_vec();
         extra.push(0);
-        assert_eq!(decode(&extra,&map),Some(Error::Layout));
-        for offset in [0,8,10,12,24,32+2,36,40,44] {
+        assert_eq!(decode(&extra,&backing.0),Some(Error::Layout));
+        for offset in [0,8,10,12,24,32+2,36,40,44,60] {
             let mut bad = wire;
             bad[offset] ^= if offset == 32+2 { 2 } else { 1 };
-            assert_eq!(decode(&bad,&map),Some(Error::Protocol),"offset {}",offset);
+            assert_eq!(decode(&bad,&backing.0),Some(Error::Protocol),"offset {}",offset);
         }
-        for offset in [16,20] {
+        for offset in [16,20,56] {
             let mut bad = wire;
             bad[offset] ^= 1;
-            assert_eq!(decode(&bad,&map),Some(Error::Layout),"offset {}",offset);
+            assert_eq!(decode(&bad,&backing.0),Some(Error::Layout),"offset {}",offset);
         }
-        assert_eq!(decode(&wire,&map[..40]),Some(Error::Layout));
-        let mut changed = map;
-        changed[0] ^= 1;
-        assert_eq!(decode(&wire,&changed),Some(Error::Integrity));
-        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1),Err(Error::Layout));
-        assert_eq!(encode_handoff(48,48,1,0,0x20046,0),Err(Error::Protocol));
+        for address in [0,addr+1,addr+8,u64::MAX-7] {
+            let mut bad=wire;
+            bad[48..56].copy_from_slice(&address.to_le_bytes());
+            assert_eq!(decode(&bad,&backing.0),Some(Error::Range));
+        }
+        assert_eq!(decode(&wire,&backing.0[..96]),Some(Error::Layout));
+        backing.0[48] ^= 1;
+        assert_eq!(decode(&wire,&backing.0),Some(Error::Integrity));
+        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1,addr,144),Err(Error::Layout));
+        assert_eq!(encode_handoff(96,48,1,0,0x20046,0,addr,144),Err(Error::Protocol));
+        assert_eq!(encode_handoff(96,48,1,0,0x20046,1,addr,48),Err(Error::Layout));
+    }
+
+    #[test]
+    fn backing_coverage_rejects_holes_and_non_loader_memory() {
+        let a=entry(1,0x1000,1);
+        let b=entry(2,0x2000,1);
+        let map=[b,a].concat(); // unsorted, adjacent loader ranges
+        assert_eq!(map_in_loader(&map,48,0x1800,0x1800),Ok(()));
+        assert_eq!(map_in_loader(&map,48,0x1800,0x1801),Err(Error::Range));
+        let hole=[a,entry(2,0x3000,1)].concat();
+        assert_eq!(map_in_loader(&hole,48,0x1800,0x2000),Err(Error::Range));
+        for kind in [0,3,4,7,9,11] {
+            let map=[a,entry(kind,0x2000,1)].concat();
+            assert_eq!(map_in_loader(&map,48,0x1800,0x1000),Err(Error::Range));
+        }
     }
 
     #[test]
