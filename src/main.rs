@@ -155,6 +155,19 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             r.kind.label(),r.start,r.end,r.bytes(),r.kind.alignment()));
     }
     log(Info,"resources",format_args!("retention=ok regions={} bytes={} overlaps=none",layout.ranges().len(),layout.bytes()));
+    // The full page union includes slack and shared-page padding, not only
+    // the exact registered object bytes. Re-check each merged extent.
+    let reservations=layout.reservations().unwrap_or_else(|e|resource_error(e));
+    if let Err(e)=reservations.check_retained(|base,bytes|info.check_retained_range(base,bytes).is_ok()) {
+        resource_error(e)
+    }
+    for r in reservations.ranges() {
+        log(Info,"reservations",format_args!("range start={:#x} end={:#x} pages={}",r.start,r.end,r.pages()));
+    }
+    let protected_pages=reservations.pages();
+    log(Info,"reservations",format_args!("merged={} unique_pages={} duplicate_claims={} reserved_bytes={} slack_bytes={} retained=true",
+        reservations.ranges().len(),protected_pages,reservations.duplicate_claims(),protected_pages*resources::PAGE,
+        protected_pages*resources::PAGE-layout.bytes()));
     log(Info,"entry",format_args!("entry_wire=ok addr={:#x} bytes={} version={} abi=win64 storage=image-static consumed",address,size,version));
     log(Info,"handoff",format_args!("abi={} header_bytes={} map_bytes={} stride={} descriptor_version={} checksum={:#010x} exit_attempt={} map_addr={:#x} capacity={} owner=image-static verified",
         boot::HANDOFF_ABI,boot::HANDOFF_SIZE,info.map.len(),info.stride,info.descriptor_version,info.checksum,info.exit_attempt,info.map.as_ptr() as u64,backing.len()));
@@ -272,6 +285,14 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if let Err(e)=layout.check_free(free_plan.chain(injected)) {
         resource_error(e)
     }
+    // Independently check the merged page inventory against the entire
+    // free-frame plan. The isolated test injects a page only at this gate.
+    let first_reserved=reservations.ranges()[0].start;
+    let injected_page=cfg!(feature="test-reservation-free").then_some((first_reserved,first_reserved+resources::PAGE));
+    if let Err(e)=reservations.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_page)) {
+        resource_error(e)
+    }
+    log(Info,"reservations",format_args!("free_plan=ok protected_pages={}",protected_pages));
     log(Info,"resources",format_args!("free_plan=ok regions={} protected={} bytes={}",memory.plan.regions().len(),layout.ranges().len(),layout.bytes()));
     log(Info, "boot", format_args!("UEFI revision={:#x} exit_attempt={} map_checksum={:#010x} verified",
         info.uefi_revision, info.exit_attempt, info.checksum));
@@ -469,6 +490,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         stop()
     };
     assert!(a < b && a % 4096 == 0 && b % 4096 == 0);
+    assert!(!reservations.contains_page(a) && !reservations.contains_page(b));
+    // A real reserved page must not be accepted by the recycling API.
+    let snapshot=(frames.allocations,frames.releases,frames.remaining);
+    assert!(reservations.contains_page(first_reserved));
+    assert_eq!(frames.free_page(first_reserved),Err(boot::FreeError::Invalid));
+    assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
+    log(Info,"reservations",format_args!("allocated_outside=true protected_free=rejected addr={:#x}",first_reserved));
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     frames.free_page(a).unwrap();
     assert_eq!(frames.free_page(a), Err(boot::FreeError::DoubleFree));
@@ -641,7 +669,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00057_READY\r\n");
+    serial(b"\r\nVEYRA_PART00058_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()

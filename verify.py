@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00057_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00057_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00058_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00058_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00057_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00058_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00057_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00058_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+240
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00057_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00058_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -299,3 +299,29 @@ plan=re.search(r"\[pmm\] regions=(\d+) pages=",log)
 assert plan and f"[resources] free_plan=ok regions={plan[1]} protected=8 bytes={total}" in log
 assert log.index("[resources] retention=ok") < log.index("[progress] completed=0/7")
 assert log.index("[resources] free_plan=ok") < log.index("[pmm] allocated=2") < log.index("[heap] capacity=")
+
+# Independently reconstruct the page union from exact resource intervals.
+page=4096
+rounded=sorted((a//page*page,(b+page-1)//page*page) for a,b in objects.values())
+union=[]
+for a,b in rounded:
+    if union and a<=union[-1][1]:
+        union[-1]=(union[-1][0],max(union[-1][1],b))
+    else:
+        union.append((a,b))
+reported=re.findall(r"\[reservations\] range start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+)",log)
+assert [(int(a,16),int(b,16)) for a,b,n in reported]==union
+assert all(int(n)==(int(b,16)-int(a,16))//page for a,b,n in reported)
+pages_reserved=sum((b-a)//page for a,b in union)
+claims=sum((b-a)//page for a,b in rounded)
+reserved_bytes=pages_reserved*page
+summary=f"[reservations] merged={len(union)} unique_pages={pages_reserved} duplicate_claims={claims-pages_reserved} reserved_bytes={reserved_bytes} slack_bytes={reserved_bytes-total} retained=true"
+assert summary in log
+assert f"[reservations] free_plan=ok protected_pages={pages_reserved}" in log
+allocated=re.search(r"\[pmm\] allocated=2 a=(0x[0-9a-f]+) b=(0x[0-9a-f]+) remaining=\d+",log)
+assert allocated
+assert all(not any(a<=int(p,16)<b for a,b in union) for p in allocated.groups())
+protected=re.search(r"\[reservations\] allocated_outside=true protected_free=rejected addr=(0x[0-9a-f]+)",log)
+assert protected and int(protected[1],16)==union[0][0]
+assert log.index("[resources] retention=ok") < log.index("[reservations] merged=") < log.index("[progress] completed=0/7")
+assert log.index("[reservations] free_plan=ok") < log.index("[reservations] allocated_outside=true") < log.index("[pmm] allocated=2")

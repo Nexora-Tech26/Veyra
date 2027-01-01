@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v4 (Part 00057)
+# Velix loader handoff ABI v4 (Part 00058)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -179,3 +179,30 @@ contains neither injection. The inventory covers these eight static
 objects, not the complete image, the device framebuffer, ACPI/SMBIOS
 targets, all global variables or firmware paging structures. It asserts
 ownership but is not a hardware protection mechanism.
+
+## Boot page reservations (Part 00058)
+
+Entry ABI v1 and packet wire ABI v4 are unchanged. The reservation inventory
+is derived from the validated eight-object registry. Each nonempty byte
+interval is rounded down at the start and up at the exclusive end to a
+4 KiB boundary. A rounding overflow is rejected. Sorted page ranges that
+overlap or touch are merged without dynamic allocation (maximum eight
+ranges). Nonadjacent ranges and holes remain separate.
+
+Every merged range is independently checked for full LoaderCode/LoaderData
+coverage. Reported counts distinguish unique pages from duplicate page
+claims (sum of individual rounded page counts minus union page count; not
+the number of distinct shared pages). Slack equals union size minus the
+479632 exact object bytes. The entire candidate free-frame plan is checked
+against the merged reservations, in addition to the earlier byte registry.
+The first allocated pair must not lie in the reservation inventory, and
+the recycling API must reject a real reserved page without modifying its
+allocation, release or remaining-page counters.
+
+CI independently reconstructs the rounded union from the eight runtime
+resource reports and compares every range and statistic. The
+`--test-reservation-free` variant injects one reserved page only into the
+page inventory gate, proving rejection before physical or heap allocation;
+the map and real free plan are not mutated. The normal ISO has no injection.
+No EFI pages are reclaimed, no page permissions are changed, and there is
+still no complete loaded-image extent in the registry.
