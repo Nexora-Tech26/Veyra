@@ -470,14 +470,8 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     // The inherited UEFI identity map must still be active. Restrict reads
     // to RAM descriptors in the validated map, excluding MMIO and holes.
     let read_entry = |addr: u64| {
-        if addr < 4096 || addr >= (1 << 47) || addr%8!=0 { return None; }
-        let ram = info.map.chunks_exact(info.stride).any(|d| {
-            let kind = u32::from_le_bytes(d[..4].try_into().unwrap());
-            let start = u64::from_le_bytes(d[8..16].try_into().unwrap());
-            let count = u64::from_le_bytes(d[24..32].try_into().unwrap());
-            (1..=7).contains(&kind) && start <= addr && addr+8 <= start + count * 4096
-        });
-        ram.then(|| core::ptr::read_volatile(addr as *const u64))
+        paging::table_frame_kind(info.map,info.stride,addr).ok()
+            .map(|_|core::ptr::read_volatile(addr as *const u64))
     };
     let five = cr4 & (1 << 12) != 0;
     let sp: u64;
@@ -498,8 +492,17 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     // allocator. Each translation walks the inherited tables read-only.
     // CI injects a missing/aliased last-page result without modifying a PTE.
     let last_page=extent.page_end()-image::PAGE;
+    let mut table_frames=paging::TableFrames::new();
+    let root=paging::root_frame(cr3);
     let coverage=paging::identity_range(extent.base(),extent.page_end(),|va|{
-        let translated=paging::translate(cr3,five,va,read_entry);
+        let translated=paging::translate(cr3,five,va,|addr|{
+            let kind=paging::table_frame_kind(info.map,info.stride,addr)
+                .unwrap_or_else(|e|table_inventory_error(e));
+            // CI-only ownership conflict at the actual root, before reading.
+            let reported=if cfg!(feature="test-table-ownership") && addr&!4095==root { 7 } else { kind };
+            table_frames.observe(addr,reported).unwrap_or_else(|e|table_inventory_error(e));
+            Some(core::ptr::read_volatile(addr as *const u64))
+        });
         if va==last_page {
             if cfg!(feature="test-image-map-missing") { return None; }
             if cfg!(feature="test-image-map-alias") {
@@ -511,6 +514,21 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     assert_eq!(coverage.pages(),extent.pages());
     log(Info,"paging",format_args!("image start={:#x} end={:#x} identity_pages={}/{} leaf4k={} leaf2m={} leaf1g={} levels={} retained=true",
         extent.base(),extent.page_end(),coverage.pages(),extent.pages(),coverage.leaf4k,coverage.leaf2m,coverage.leaf1g,if five {5} else {4}));
+    // Check table pages independently from the image reservation and all
+    // free-frame regions. Only the image translation paths were visited.
+    assert!(table_frames.contains(root));
+    for f in table_frames.frames() {
+        if extent.contains_page(f.base) { table_inventory_error(paging::TableError::InImage(f.base)); }
+        log(Info,"paging",format_args!("table_frame base={:#x} uefi_type={}",f.base,f.kind));
+    }
+    let levels=if five {5} else {4};
+    assert_eq!(table_frames.reads(),levels*coverage.leaf4k+(levels-1)*coverage.leaf2m+(levels-2)*coverage.leaf1g);
+    log(Info,"paging",format_args!("table_inventory root={:#x} frames={} entry_reads={} bytes={} scope=image retained=true",
+        root,table_frames.frames().len(),table_frames.reads(),table_frames.frames().len()*4096));
+    let injected_table=cfg!(feature="test-table-free").then_some((root,root+4096));
+    table_frames.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_table))
+        .unwrap_or_else(|e|table_inventory_error(e));
+    log(Info,"paging",format_args!("table_free_plan=ok frames={}",table_frames.frames().len()));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -530,6 +548,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     assert_eq!(frames.free_page(first_reserved),Err(boot::FreeError::Invalid));
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
     assert!(!extent.contains_page(a) && !extent.contains_page(b));
+    assert!(!table_frames.contains(a) && !table_frames.contains(b));
+    let snapshot=(frames.allocations,frames.releases,frames.remaining);
+    for f in table_frames.frames() {
+        assert_eq!(frames.free_page(f.base),Err(boot::FreeError::Invalid));
+    }
+    assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
+    log(Info,"paging",format_args!("table_allocated_outside=true table_free=rejected frames={}",table_frames.frames().len()));
     let snapshot=(frames.allocations,frames.releases,frames.remaining);
     assert_eq!(frames.free_page(extent.base()),Err(boot::FreeError::Invalid));
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
@@ -707,9 +732,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00060_READY\r\n");
+    serial(b"\r\nVEYRA_PART00061_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn table_inventory_error(e:paging::TableError)->! {
+    log(Error,"paging",format_args!("Rejected page table inventory: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PAGE TABLE ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR TABLE_INVENTORY\r\n");
     stop()
 }
 

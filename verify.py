@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00060_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00060_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00061_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00061_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00060_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00061_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00060_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00061_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00060_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00061_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -355,3 +355,22 @@ ms,me,checked,requested,l4,l2,l1,levels=(int(v,0) for v in coverage[0])
 assert (ms,me)==(ib,ipe) and checked==requested==np and l4+l2+l1==np
 assert all(int(re.search(rf"\[paging\] {area} .* levels=([45])",log)[1])==levels for area in ("code","stack"))
 assert log.index("[image] free_plan=ok") < log.index("[stack] identity_pages=64/64") < log.index("[paging] image start=") < log.index("[pmm] regions=") < log.index("[pmm] allocated=2")
+
+# Physical table frames visited during image walks are unique, sorted,
+# UEFI-owned, distinct from the image, and include the actual CR3 root.
+table_rows=re.findall(r"\[paging\] table_frame base=(0x[0-9a-f]+) uefi_type=(\d+)",log)
+table_info=re.findall(r"\[paging\] table_inventory root=(0x[0-9a-f]+) frames=(\d+) entry_reads=(\d+) bytes=(\d+) scope=image retained=true",log)
+assert len(table_info)==1
+rt,tf,reads,tbytes=(int(v,0) for v in table_info[0])
+root=int(re.search(r"CR3=(0x[0-9a-f]+)",log)[1],16)&0x000f_ffff_ffff_f000
+assert rt==root and 2<=tf<=256 and tbytes==tf*page
+addresses=[int(a,16) for a,k in table_rows]
+assert len(addresses)==tf and addresses==sorted(set(addresses)) and root in addresses
+assert all(a>=page and a%page==0 and a<1<<47 and not ib<=a<ipe for a in addresses)
+assert all(1<=int(k)<=6 for a,k in table_rows)
+assert reads==l4*levels+l2*(levels-1)+l1*(levels-2) and reads>=tf
+assert all(int(p,16) not in addresses for p in allocated.groups())
+assert f"[paging] table_free_plan=ok frames={tf}" in log
+assert f"[paging] table_allocated_outside=true table_free=rejected frames={tf}" in log
+assert log.index("[paging] image start=") < log.index("[paging] table_inventory root=") < log.index("[paging] table_free_plan=ok") < log.index("[pmm] regions=")
+assert log.index("[paging] table_allocated_outside=true") < log.index("[pmm] allocated=2")

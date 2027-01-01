@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00060)
+# Velix loader handoff ABI v5 (Part 00061)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -253,3 +253,25 @@ into the lookup result; no active page table is modified. Both must fail
 before frame allocator construction, while the normal ISO must cover the
 entire PE extent and boot. It does not check effective execute/write
 permissions, reserve the page-table frames themselves or change CR3.
+
+## Inherited image table-frame inventory (Part 00061)
+
+Wire ABI v5 and entry ABI v1 remain unchanged. The physical address of
+every page-table entry read during full-image identity verification is
+rounded to its containing 4 KiB frame. The complete frame must belong to
+a validated UEFI RAM descriptor of type 1 through 6; conventional memory
+is rejected even if attributes would make it unavailable. The fixed
+256-frame sorted inventory deduplicates physical frames while preserving
+the count of actual entry reads, independently of leaf size. It must
+include the masked CR3 root and remain disjoint from the image itself.
+The full candidate physical free plan is checked against every frame
+before allocator construction, without clipping or reclaiming memory.
+The first frame pair must not alias the inventory and the usual recycler
+rejects every table frame without changing counters. CI verifies the
+entry-read count (levels per 4 KiB leaf, levels minus one per 2 MiB leaf,
+levels minus two per 1 GiB leaf, counted for each inspected subpage). It
+also injects two failures at the real root: conventional ownership before
+a read, and a conflicting free range before allocation. Only the image
+paths are inventoried; this does not yet traverse the complete hierarchy,
+change CR3 or write PTEs. The existing inherited physical-access
+assumption still applies to the actual volatile table reads.
