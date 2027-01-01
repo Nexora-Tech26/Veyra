@@ -7,6 +7,7 @@ mod stack;
 mod resources;
 mod image;
 mod pe;
+mod protect;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -638,6 +639,39 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             role.label(),s.pages,s.read,s.write,s.execute,s.user,s.excess_read,s.excess_write,s.excess_execute,s.mismatch));
     }
     log(Info,"pe",format_args!("access_audit=ok pages={} mismatch={} policy=diagnostic",pages,mismatches));
+    // Build the future kernel-image protection plan from the validated PE
+    // roles. Header and read-only sections share the same target policy.
+    let target=|va:u64|{
+        let rva=u32::try_from(va.checked_sub(header)?).ok()?;
+        if rva>=sections.image_bytes {return None;}
+        Some(match sections.page_role(rva) {
+            pe::Role::Header|pe::Role::ReadOnly=>protect::Policy::ReadOnly,
+            pe::Role::Code=>protect::Policy::ReadExecute,
+            pe::Role::Data=>protect::Policy::ReadWrite,
+            pe::Role::Gap=>protect::Policy::Unmapped,
+        })
+    };
+    #[allow(unused_mut)]
+    let mut protection=protect::Plan::build(header,extent.page_end(),target)
+        .unwrap_or_else(|e|protection_error(e));
+    #[cfg(feature="test-protection-hole")]
+    protection.inject_hole();
+    #[cfg(feature="test-protection-role")]
+    protection.inject_executable_data().unwrap_or_else(|e|protection_error(e));
+    let planned=protection.validate(header,extent.page_end(),target)
+        .unwrap_or_else(|e|protection_error(e));
+    protection.require(loader_ip,1,protect::Policy::ReadExecute).unwrap_or_else(|e|protection_error(e));
+    protection.require(kernel_ip,1,protect::Policy::ReadExecute).unwrap_or_else(|e|protection_error(e));
+    for r in layout.ranges() {
+        protection.require(r.start,r.bytes(),protect::Policy::ReadWrite)
+            .unwrap_or_else(|e|protection_error(e));
+    }
+    for r in protection.ranges() {
+        log(Info,"protection",format_args!("range start={:#x} end={:#x} pages={} policy={} leaf_permissions={:#018x}",
+            r.start,r.end,r.pages(),r.policy.label(),r.policy.leaf_permissions()));
+    }
+    log(Info,"protection",format_args!("plan=ok ranges={} pages={} rx={} ro={} rw={} unmapped={} entry_points=2 resources={} supervisor_only=true wx=0 wp={} nxe={} applied=false",
+        protection.ranges().len(),planned.pages,planned.rx,planned.ro,planned.rw,planned.unmapped,layout.ranges().len(),controls.wp,controls.nxe));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -843,9 +877,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00064_READY\r\n");
+    serial(b"\r\nVEYRA_PART00065_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn protection_error(e:protect::Error)->! {
+    log(Error,"protection",format_args!("Rejected image protection plan: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PROTECTION PLAN ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR PROTECTION_PLAN\r\n");
     stop()
 }
 

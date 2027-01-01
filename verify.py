@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00064_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00064_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00065_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00065_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00064_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00065_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00064_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00065_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00064_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00065_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -470,3 +470,29 @@ for role,*raw_counts in audit:
 assert sums[:5]==[np,sr,sw,sx,pu]
 assert f"[pe] access_audit=ok pages={np} mismatch={sums[-1]} policy=diagnostic" in log
 assert log.index("[paging] permission_roles=ok") < log.index("[pe] validated") < log.index("[pe] access_audit=ok") < log.index("[pmm] regions=")
+
+# Independently reconstruct the complete coalesced protection plan from
+# the actual PE file, using the absolute loaded addresses from the guest.
+target_map={"header":"ro","ro":"ro","rx":"rx","rw":"rw","gap":"none"}
+bits={"ro":0x8000000000000001,"rx":1,"rw":0x8000000000000003,"none":0}
+target_ranges=[]
+for rva in range(0,img_bytes,page):
+    pol=target_map[by_rva.get(rva,"gap")]
+    start=ib+rva
+    if target_ranges and target_ranges[-1][2]==pol:
+        a,_,p=target_ranges[-1]
+        target_ranges[-1]=(a,start+page,p)
+    else:
+        target_ranges.append((start,start+page,pol))
+plan_rows=re.findall(r"\[protection\] range start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) policy=(rx|rw|ro|none) leaf_permissions=(0x[0-9a-f]+)",log)
+assert len(plan_rows)==len(target_ranges)<=34
+plan_counts=Counter()
+for row,(a,b,pol) in zip(plan_rows,target_ranges):
+    assert row==(hex(a),hex(b),str((b-a)//page),pol,f"0x{bits[pol]:016x}"),row
+    plan_counts[pol]+=(b-a)//page
+assert sum(plan_counts.values())==np
+assert all(any(a<=ip<b and pol=="rx" for a,b,pol in target_ranges) for ip in (li,ki))
+assert all(any(a<=start<end<=b and pol=="rw" for a,b,pol in target_ranges) for start,end in objects.values())
+plan_summary=f"[protection] plan=ok ranges={len(target_ranges)} pages={np} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} unmapped={plan_counts['none']} entry_points=2 resources=8 supervisor_only=true wx=0 wp={str(wp).lower()} nxe={str(nxe).lower()} applied=false"
+assert log.count(plan_summary)==1
+assert log.index("[pe] access_audit=ok") < log.index("[protection] range start=") < log.index("[protection] plan=ok") < log.index("[pmm] regions=")

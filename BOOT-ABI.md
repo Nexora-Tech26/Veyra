@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00064)
+# Velix loader handoff ABI v5 (Part 00065)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -337,3 +337,22 @@ removed. A gap has no expected access. Discardable sections are not
 reclaimed. Separate negative variants mutate only the copied header.
 The parser is intentionally conservative and does not implement PE loading,
 relocations, signature verification, or page-table changes.
+
+## Image protection plan (Part 00065)
+
+The wire and entry ABI are unchanged. After the section-access audit,
+the kernel derives a bounded 34-range plan covering the entire image
+interval in aligned 4 KiB pages. Adjacent equal targets are merged:
+header/read-only sections are RO, code RX, writable sections RW, and gaps
+nonpresent. Future leaf permission bits are respectively P|NX, P,
+P|RW|NX, and zero, always supervisor-only. A second pass checks the
+complete aligned nonoverlapping coverage against the validated PE role
+for every page and rejects redundant adjacent ranges. Both entry points
+must be wholly within RX ranges, and all eight validated live resources
+must fit RW ranges. The serial report includes each interval, target
+permission bits, aggregate counts and current WP/NXE state. Separate
+CI variants introduce a hole or substitute RX for the first RW range in
+the private plan and must halt before physical allocation. No active
+mapping, control register, PAT/cache or A/D attribute is changed. The
+permission bits do not encode physical addresses or define a full PTE;
+the plan is not yet a hardware-enforced address space.
