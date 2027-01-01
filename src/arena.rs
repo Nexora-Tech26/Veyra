@@ -69,6 +69,13 @@ impl Arena {
             }
         }
     }
+    // Access only by bounded indices in the detached hierarchy builder.
+    pub(crate) fn read_word(&self,frame:usize,slot:usize)->u64 {
+        unsafe {core::ptr::read_volatile(&self.pages[frame].0[slot])}
+    }
+    pub(crate) fn write_word(&mut self,frame:usize,slot:usize,word:u64) {
+        unsafe {core::ptr::write_volatile(&mut self.pages[frame].0[slot],word);}
+    }
     pub fn verify_empty(&self)->Result<usize,Error> {
         let mut words=0;
         for (frame,page) in self.pages.iter().enumerate() {

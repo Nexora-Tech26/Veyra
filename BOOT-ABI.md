@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v5 (Part 00067)
+# Velix loader handoff ABI v5 (Part 00068)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -383,3 +383,8 @@ to a candidate link, halting before allocation.
 ## Part 00067 — inactive paging arena
 
 The wire ABI remains v5, 272 bytes. The ninth static boot resource, `page_tables`, is a 4096-byte-aligned array of 64 page-table frames (262144 bytes). Validate complete retention, identity translation, effective supervisor read/write access, planned RW policy, address encoding, disjointness from inherited hierarchy and exclusion from both the page reservation and PMM free-plan perspective before touching it. The entire arena is then explicitly zeroed and every one of its 32768 64-bit slots is read back. The candidate root at the base is not installed; CR3 is unchanged. The recycling API rejects each of the 64 frames and counters remain unchanged. Capacity is fixed, all slots are empty, and there is no user mapping or active address-space transition.
+
+
+## Part 00068 — detached kernel page hierarchy
+
+The wire ABI remains v5 (272 bytes). Allocate the root at arena frame 0, with children allocated on demand from the bounded prefix of 64 frames. The fresh hierarchy uses the current four- or five-level mode, checked supervisor 4 KiB identity leaves based on image protection ranges, and nonpresent gaps. No physical link is dereferenced: decoding must resolve to an allocated arena index at the expected lower level. Read back every planned page, reject duplicate/unexpected leaf entries, and inspect all arena slots for strict encodings, child ownership, one parent per non-root frame and zero unused slots. Verify counts, plan digest, all-slot digest and unchanged CR3. This is image-only, not an installed address space; device apertures, other RAM, userspace, cache attributes and migration are beyond this part.

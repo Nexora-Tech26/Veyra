@@ -10,6 +10,7 @@ mod pe;
 mod protect;
 mod pte;
 mod arena;
+mod fresh;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -754,6 +755,54 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if cr3_after!=cr3 {arena_error(arena::Error::ActiveRootChanged);}
     log(Info,"arena",format_args!("empty=ok words={} pages={} cr3_before={:#x} cr3_after={:#x} active=false",
         zero_words,arena::CAPACITY,cr3,cr3_after));
+    // Build actual PML4/PML5 and lower tables only in the inactive arena.
+    // The existing CPU mode determines the depth; the physical addresses
+    // are identity mappings of the checked PE image, not firmware tables.
+    let depth=if five {5}else{4};
+    let limit=if cfg!(feature="test-fresh-capacity"){1}else{arena::CAPACITY};
+    let mut fresh=fresh::Builder::new(arena,arena_span,format,depth,limit)
+        .unwrap_or_else(|e|fresh_error(e));
+    for r in protection.ranges(){
+        let permissions=r.policy.leaf_permissions();
+        if permissions==0{continue;}
+        for va in (r.start..r.end).step_by(4096){
+            fresh.map_identity(va,permissions).unwrap_or_else(|e|fresh_error(e));
+        }
+    }
+    #[cfg(feature="test-fresh-alias")]
+    fresh.inject_alias(header).unwrap_or_else(|e|fresh_error(e));
+    // Walk the actual written arena for every planned page, including
+    // nonpresent gaps, rather than trusting the original candidate words.
+    let mut actual_digest=pte::Digest::new();
+    let mut actual_present=0u64;let mut actual_absent=0u64;
+    for r in protection.ranges(){
+        let permissions=r.policy.leaf_permissions();
+        for va in (r.start..r.end).step_by(4096){
+            let found=fresh.lookup(va).unwrap_or_else(|e|fresh_error(e));
+            let word=match found {
+                None if permissions==0=>{actual_absent+=1;0},
+                Some(leaf) if permissions!=0&&leaf.physical==va&&leaf.permissions==permissions=>{
+                    actual_present+=1;
+                    format.encode_leaf(leaf.physical,leaf.permissions).unwrap_or_else(|e|pte_error(e))
+                },
+                _=>fresh_error(fresh::Error::Readback(va)),
+            };
+            actual_digest.observe(va,word);
+        }
+    }
+    let stats=fresh.summary().unwrap_or_else(|e|fresh_error(e));
+    if actual_present!=present||actual_absent!=encoded-present||actual_digest.value()!=image_digest.value()
+        ||stats.leaves as u64!=present||stats.links+1!=stats.frames{
+        fresh_error(fresh::Error::Counts);
+    }
+    let cr3_after:u64;
+    asm!("mov {}, cr3", out(reg) cr3_after,options(nomem,nostack,preserves_flags));
+    if cr3_after!=cr3 {fresh_error(fresh::Error::ActiveRootChanged);}
+    log(Info,"fresh",format_args!("built root={:#x} levels={} tables={} links={} leaves={} unused={} l1={} l2={} l3={} l4={} l5={} slots={} digest={:#018x} active=false",
+        fresh.root(),depth,stats.frames,stats.links,stats.leaves,stats.unused,
+        stats.levels[0],stats.levels[1],stats.levels[2],stats.levels[3],stats.levels[4],arena::CAPACITY*arena::WORDS,stats.digest));
+    log(Info,"fresh",format_args!("readback=ok present={} absent={} digest={:#018x} cr3_before={:#x} cr3_after={:#x} image_only=true active=false",
+        actual_present,actual_absent,actual_digest.value(),cr3,cr3_after));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -966,9 +1015,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00067_READY\r\n");
+    serial(b"\r\nVEYRA_PART00068_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn fresh_error(e:fresh::Error)->! {
+    log(Error,"fresh",format_args!("Rejected inactive hierarchy: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("INACTIVE PAGING ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR FRESH_HIERARCHY\r\n");
     stop()
 }
 

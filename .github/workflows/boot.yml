@@ -18,6 +18,7 @@ jobs:
       - run: rustc --edition 2021 --test src/paging.rs -o /tmp/paging && /tmp/paging
       - run: rustc --edition 2021 --test src/resources.rs -o /tmp/resources-tests && /tmp/resources-tests
       - run: rustc --edition 2021 --test src/arena.rs -o /tmp/arena-tests && /tmp/arena-tests
+      - run: rustc --edition 2021 --test tests/fresh.rs -o /tmp/fresh-tests && /tmp/fresh-tests fresh::tests
       - run: rustc --edition 2021 --test src/pte.rs -o /tmp/pte-tests && /tmp/pte-tests
       - run: rustc --edition 2021 --test src/protect.rs -o /tmp/protect-tests && /tmp/protect-tests
       - run: rustc --edition 2021 --test src/pe.rs -o /tmp/pe-tests && /tmp/pe-tests
@@ -69,15 +70,17 @@ jobs:
       - run: ./boot.sh --test-pte-link
       - run: ./boot.sh --test-arena-alias
       - run: ./boot.sh --test-arena-dirty
+      - run: ./boot.sh --test-fresh-capacity
+      - run: ./boot.sh --test-fresh-alias
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00067-AMD64
+          name: Veyra-Part00068-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00067-AMD64.iso
+            out/Veyra-Part00068-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -116,6 +119,8 @@ jobs:
             out/pte-link-rejected.log
             out/arena-alias-rejected.log
             out/arena-dirty-rejected.log
+            out/fresh-capacity-rejected.log
+            out/fresh-alias-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*
