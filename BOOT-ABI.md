@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v4 (Part 00055)
+# Velix loader handoff ABI v4 (Part 00056)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -114,6 +114,31 @@ and the entry rejection paths. `--test-entry` supplies an incorrect aligned
 address; `--test-entry-size` supplies a truncated length. Both must halt before
 kernel progress, without faulting. These features are excluded from the ISO.
 
-This boundary still uses the firmware-provided stack, local map storage and
-the local GOP capture. It does not expose a general pointer contract, export
-a dynamically loadable entry point, or produce a separate kernel executable.
+The same-image entry still uses local map storage and the local GOP capture.
+As of Part 56 it no longer uses the UEFI stack in velix_entry. It does not
+expose a general pointer contract, export a dynamically loadable entry point,
+or produce a separate kernel executable.
+
+## Dedicated BSP entry stack (Part 00056)
+
+The loader reserves 256 KiB of page-aligned, image-static storage. The low
+4 KiB is filled with a deterministic 512-word volatile canary; 252 KiB
+remains usable. Its full extent must be covered by LoaderCode/LoaderData in
+the final map with matching checksum. The top must equal the end of the
+trusted range and be 16-byte aligned, and the previous RSP must be outside it.
+The trampoline clears IF/DF, sets RSP to the trusted top, clears RBP,
+subtracts 32 bytes for Win64 shadow space, and CALLs velix_entry with the
+same RCX/RDX/R8 entry contract. It never restores the old stack or returns.
+
+The kernel checks bounds and 16-byte stack alignment at a compiled
+non-leaf body (raw entry RSP is 8 mod 16 after CALL), verifies the full
+canary before startup and ready, checks the retained map coverage again,
+and translates every one of the 64 pages using the inherited paging
+structures before the physical frame allocator starts. Identity translation
+is verified, not individual write permissions or hardware guards.
+
+Negative CI variants test misaligned top before the switch and corruption
+of the last canary word before entering Rust. The normal ISO does not
+inject either fault. The canary is a diagnostic only: it is not an unmapped
+guard page and cannot guarantee detection of every overflow. This is
+single-BSP startup storage; separate AP and per-thread stacks come later.

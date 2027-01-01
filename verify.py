@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00055_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00055_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00056_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00056_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00055_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00056_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00055_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00056_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -252,3 +252,21 @@ assert packet_addr>0 and packet_addr%16==0
 map_start=int(map_addr,16)
 assert packet_addr+240<=map_start or packet_addr>=map_start+int(capacity)
 assert log.index("[handoff] map_preflight=ok") < log.index("[entry] published") < log.index("[entry] entry_wire=ok") < log.index("[handoff] abi=4")
+
+# The BSP must switch from the firmware stack into the independent static
+# 256 KiB range, including the reserved low canary page.
+switch = re.findall(r"\[stack\] switch firmware_rsp=(0x[0-9a-f]+) base=(0x[0-9a-f]+) top=(0x[0-9a-f]+) bytes=262144 guard_bytes=4096 owner=image-static",log)
+live = re.findall(r"\[stack\] kernel_rsp=(0x[0-9a-f]+) base=(0x[0-9a-f]+) top=(0x[0-9a-f]+) guard=ok aligned=true",log)
+end = re.findall(r"\[stack\] final_rsp=(0x[0-9a-f]+) guard=ok aligned=true",log)
+assert len(switch)==len(live)==len(end)==1,(switch,live,end)
+old,base,top=map(lambda x:int(x,16),switch[0])
+new,lo,hi=map(lambda x:int(x,16),live[0])
+final=int(end[0],16)
+assert base%4096==0 and top-base==262144 and (base,top)==(lo,hi)
+assert old>0 and not base<=old<top
+assert all(base+4096<=sp<top and sp%16==0 for sp in (new,final))
+assert top<=packet_addr or base>=packet_addr+240
+assert top<=map_start or base>=map_start+int(capacity)
+assert "[stack] identity_pages=64/64 retained=true" in log
+assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00056_READY")

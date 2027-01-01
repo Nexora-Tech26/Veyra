@@ -3,6 +3,7 @@
 mod boot;
 mod entry;
 mod loader;
+mod stack;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -80,6 +81,12 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     let sample = || has_tsc.then(ticks);
     let mut progress = init::Progress::new(sample());
     fault::install();
+    let bounds=stack::bounds().unwrap_or_else(|e| kernel_stack_error(e));
+    let entry_rsp=stack::rsp();
+    if let Err(e)=bounds.check_live(entry_rsp).and_then(|_|stack::check_guard()) {
+        kernel_stack_error(e)
+    }
+    log(Info,"stack",format_args!("kernel_rsp={:#x} base={:#x} top={:#x} guard=ok aligned=true",entry_rsp,bounds.base,bounds.top));
     let wire = match HANDOFF.receive(address,size,version) {
         Ok(wire) => wire,
         Err(e) => {
@@ -120,6 +127,9 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         if let Some(s) = framebuffer { s.error("KERNEL ENTRY ERROR"); }
         serial(b"VEYRA_BOOT_ERROR ENTRY_ABI\r\n");
         stop()
+    }
+    if info.check_retained_range(bounds.base,stack::BYTES).is_err() {
+        kernel_stack_error(stack::Error::Range)
     }
     log(Info,"entry",format_args!("entry_wire=ok addr={:#x} bytes={} version={} abi=win64 storage=image-static consumed",address,size,version));
     log(Info,"handoff",format_args!("abi={} header_bytes={} map_bytes={} stride={} descriptor_version={} checksum={:#010x} exit_attempt={} map_addr={:#x} capacity={} owner=image-static verified",
@@ -405,6 +415,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             None => log(Warn, "paging", format_args!("{} unavailable", name)),
         }
     }
+    // Verify every page of the dedicated stack in the inherited address
+    // space before physical frame allocation. Guard pages are still mapped.
+    let mut stack_pages=0;
+    for va in (bounds.base..bounds.top).step_by(4096) {
+        if !matches!(paging::translate(cr3,five,va,read_entry),Some((pa,_)) if pa==va) {
+            kernel_stack_error(stack::Error::Range)
+        }
+        stack_pages+=1;
+    }
+    log(Info,"stack",format_args!("identity_pages={}/{} retained=true",stack_pages,stack::BYTES/4096));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -584,9 +604,21 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         master == 255 && slave == 255));
     log(Info,"startup",format_args!("milestone=2 status={} stages={}/7 memory={} mappings={}/2 pic_masked={} display={} exit_attempt={} free_pages={}",
         report.status(),report.completed,report.memory_ok,report.mapped,report.pic_masked,report.display,report.exit_attempt,report.free_pages));
-    serial(b"\r\nVEYRA_PART00055_READY\r\n");
+    let final_rsp=stack::rsp();
+    if let Err(e)=bounds.check_live(final_rsp).and_then(|_|stack::check_guard()) {
+        kernel_stack_error(e)
+    }
+    log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
+    serial(b"\r\nVEYRA_PART00056_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn kernel_stack_error(e:stack::Error) -> ! {
+    log(Error,"stack",format_args!("Rejected stack: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("KERNEL STACK ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR STACK_ABI\r\n");
     stop()
 }
 

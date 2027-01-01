@@ -1,5 +1,5 @@
 //! UEFI firmware-facing loader. No firmware services are used after exit.
-use crate::{boot, entry, HANDOFF, screen, DISPLAY, serial, out, stop, velix_entry, log, Trace, Error, Info, Warn};
+use crate::{boot, entry, HANDOFF, screen, DISPLAY, serial, out, stop, stack, log, Trace, Error, Info, Warn};
 use core::arch::asm;
 
 type Map =
@@ -127,7 +127,22 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             log(Info,"entry",format_args!("published addr={:#x} bytes={} version={}",address,boot::HANDOFF_SIZE,entry::ABI));
             let entry_address = if cfg!(feature="test-entry") { address+16 } else { address };
             let entry_size = if cfg!(feature="test-entry-size") { boot::HANDOFF_SIZE as u64-1 } else { boot::HANDOFF_SIZE as u64 };
-            velix_entry(entry_address,entry_size,entry::ABI);
+            // The final firmware map must cover the whole dedicated stack.
+            // No arbitrary address is accepted as the new RSP.
+            let bounds=stack::bounds().unwrap_or_else(|e| stack_error(e));
+            let final_map=core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),size);
+            if boot::map_checksum(final_map)!=checksum
+                || boot::check_retained_map(final_map,stride,version,bounds.base,stack::BYTES).is_err() {
+                stack_error(stack::Error::Range)
+            }
+            let old=stack::rsp();
+            let top=if cfg!(feature="test-stack") { bounds.top-8 } else { bounds.top };
+            if let Err(e)=bounds.check_switch(old,top) { stack_error(e) }
+            stack::init_guard();
+            #[cfg(feature="test-stack-guard")]
+            stack::corrupt_guard();
+            log(Info,"stack",format_args!("switch firmware_rsp={:#x} base={:#x} top={:#x} bytes={} guard_bytes={} owner=image-static",old,bounds.base,bounds.top,stack::BYTES,stack::GUARD_BYTES));
+            stack::switch(top,entry_address,entry_size,entry::ABI);
         }
         log(
             Warn,
@@ -146,3 +161,10 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     stop()
 }
 
+
+fn stack_error(e:stack::Error) -> ! {
+    log(Error,"stack",format_args!("Rejected stack: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("KERNEL STACK ERROR"); }
+    serial(b"VEYRA_BOOT_ERROR STACK_ABI\r\n");
+    stop()
+}

@@ -423,11 +423,17 @@ fn map_in_loader(map: &[u8], stride: usize, address: u64, capacity: u64) -> Resu
     Ok(())
 }
 
+// Validate a retained extent against the final memory-map layout before
+// switching away from firmware-owned resources.
+pub fn check_retained_map(map:&[u8],stride:usize,version:u32,address:u64,bytes:u64) -> Result<(),Error> {
+    map_layout(map.len(),stride,version)?;
+    map_in_loader(map,stride,address,bytes)
+}
+
 impl<F> BootInfo<'_, F> {
     // Additional retained image storage (e.g. the entry handoff packet).
     pub fn check_retained_range(&self,address:u64,bytes:u64) -> Result<(),Error> {
-        map_layout(self.map.len(),self.stride,self.descriptor_version)?;
-        map_in_loader(self.map,self.stride,address,bytes)
+        check_retained_map(self.map,self.stride,self.descriptor_version,address,bytes)
     }
 
     pub fn validate(&self) -> Result<MemorySummary, Error> {
@@ -566,6 +572,8 @@ mod tests {
         assert_eq!(boot.check_retained_range(addr,144),Ok(()));
         assert_eq!(boot.check_retained_range(0x100000,16),Err(Error::Range));
         assert_eq!(boot.check_retained_range(addr,0),Err(Error::Range));
+        assert_eq!(check_retained_map(boot.map,0,1,addr,144),Err(Error::Layout));
+        assert_eq!(check_retained_map(boot.map,48,2,addr,144),Err(Error::Protocol));
         assert_eq!(boot.validate().unwrap().free_pages,2);
     }
 
