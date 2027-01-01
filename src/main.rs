@@ -9,6 +9,7 @@ mod image;
 mod pe;
 mod protect;
 mod pte;
+mod arena;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -18,6 +19,7 @@ mod heap;
 #[repr(align(4096))]
 struct HeapStorage([u8; 65536]);
 static mut EARLY_HEAP: HeapStorage = HeapStorage([0; 65536]);
+static mut PAGE_TABLE_ARENA: arena::Arena = arena::Arena::new();
 mod paging;
 mod fault;
 mod logger;
@@ -154,6 +156,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         Spec::new(Kind::Stack,bounds.base,stack::BYTES),
         Spec::new(Kind::Heap,core::ptr::addr_of!(EARLY_HEAP) as u64,core::mem::size_of::<HeapStorage>() as u64),
         emergency,idt,gdt,tss,
+        Spec::new(Kind::PageTables,core::ptr::addr_of!(PAGE_TABLE_ARENA) as u64,arena::BYTES),
     ];
     // Negative image changes registry metadata only, never actual pointers.
     if cfg!(feature="test-resource-overlap") { specs[3].base=specs[2].base; }
@@ -310,7 +313,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         resource_error(e)
     }
     // Check whole-image pages independently, including executable code and
-    // all data outside the eight registered static objects.
+    // all data outside the nine registered static objects.
     let injected_image=cfg!(feature="test-image-free").then_some((extent.base(),extent.base()+image::PAGE));
     if let Err(e)=extent.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_image)) {
         image_error(e)
@@ -718,6 +721,39 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     }
     log(Info,"pte",format_args!("encode=ok leaf_words={} present={} absent={} table_samples={} leaf_digest={:#018x} table_digest={:#018x} nonleaf_flags=0x3 active=false",
         encoded,present,encoded-present,full_count,image_digest.value(),table_digest.value()));
+    // The new backing is inside the retained image. Validate every frame
+    // completely before writing to any of them, including the final frame.
+    let arena_span=arena::Span::new(core::ptr::addr_of!(PAGE_TABLE_ARENA) as u64)
+        .unwrap_or_else(|e|arena_error(e));
+    arena_span.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)))
+        .unwrap_or_else(|e|arena_error(e));
+    arena_span.validate(|va|{
+        let m=paging::translate_flags(cr3,five,va,read_entry)?;
+        let acc=paging::audit_permissions(va,va+arena::PAGE,controls,
+            |v|paging::translate_flags(cr3,five,v,read_entry),|_|paging::Required::default()).ok()?;
+        Some(arena::FrameCheck{
+            physical:if cfg!(feature="test-arena-alias")&&va==arena_span.end()-arena::PAGE {va-arena::PAGE}else{m.physical},
+            retained:extent.contains(va,arena::PAGE)&&info.check_retained_range(va,arena::PAGE).is_ok()&&reservations.contains_page(va),
+            readable:acc.supervisor_read==1,writable:acc.supervisor_write==1,
+            planned_rw:protection.require(va,arena::PAGE,protect::Policy::ReadWrite).is_ok(),
+            inherited:hierarchy.contains(va)||table_frames.contains(va),
+            encodable:format.encode_table(va).and_then(|w|format.decode_table(w)).is_ok_and(|v|v==va),
+        })
+    }).unwrap_or_else(|e|arena_error(e));
+    log(Info,"arena",format_args!("validated base={:#x} end={:#x} pages={} bytes={} root_candidate={:#x} owner=image-static disjoint=true retained=true identity=true writable=true excluded=true",
+        arena_span.base(),arena_span.end(),arena::CAPACITY,arena::BYTES,arena_span.base()));
+    // Single BSP, interrupts masked. This allocation has never been live
+    // as a page-table hierarchy and has passed every pre-write gate.
+    let arena=&mut *core::ptr::addr_of_mut!(PAGE_TABLE_ARENA);
+    arena.clear();
+    #[cfg(feature="test-arena-dirty")]
+    arena.inject_dirty();
+    let zero_words=arena.verify_empty().unwrap_or_else(|e|arena_error(e));
+    let cr3_after:u64;
+    asm!("mov {}, cr3", out(reg) cr3_after,options(nomem,nostack,preserves_flags));
+    if cr3_after!=cr3 {arena_error(arena::Error::ActiveRootChanged);}
+    log(Info,"arena",format_args!("empty=ok words={} pages={} cr3_before={:#x} cr3_after={:#x} active=false",
+        zero_words,arena::CAPACITY,cr3,cr3_after));
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
     log(Info, "pmm", format_args!("regions={} pages={} first={:#x}",
@@ -751,6 +787,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
     log(Info,"image",format_args!("allocated_outside=true image_free=rejected addr={:#x}",extent.base()));
     log(Info,"reservations",format_args!("allocated_outside=true protected_free=rejected addr={:#x}",first_reserved));
+    assert!(!(arena_span.base()..arena_span.end()).contains(&a)&&!(arena_span.base()..arena_span.end()).contains(&b));
+    let snapshot=(frames.allocations,frames.releases,frames.remaining);
+    for f in arena_span.frames() {
+        assert_eq!(frames.free_page(f),Err(boot::FreeError::Invalid));
+    }
+    assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
+    log(Info,"arena",format_args!("pmm_exclusion=ok frames={}",arena::CAPACITY));
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     frames.free_page(a).unwrap();
     assert_eq!(frames.free_page(a), Err(boot::FreeError::DoubleFree));
@@ -923,9 +966,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00066_READY\r\n");
+    serial(b"\r\nVEYRA_PART00067_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
+    stop()
+}
+
+fn arena_error(e:arena::Error)->! {
+    log(Error,"arena",format_args!("Rejected paging arena: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PAGING ARENA ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR PAGING_ARENA\r\n");
     stop()
 }
 

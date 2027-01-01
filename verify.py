@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00066_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00066_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00067_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00067_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00066_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00067_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00066_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00067_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,13 +269,13 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00066_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00067_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
 registered=re.findall(r"\[resources\] region=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d+) alignment=(\d+) owner=image-static",log)
 expected={"map":(131072,8),"entry":(288,16),"stack":(262144,4096),"heap":(65536,4096),
-          "emergency":(16384,16),"idt":(4096,16),"gdt":(40,8),"tss":(104,1)}
+          "emergency":(16384,16),"idt":(4096,16),"gdt":(40,8),"tss":(104,1),"page_tables":(262144,4096)}
 assert len(registered)==len(expected)
 objects={}
 for name,begin,finish,n,alignment in registered:
@@ -294,9 +294,9 @@ assert estack and objects["emergency"]==tuple(int(v,16) for v in estack.groups()
 tables=re.search(r"\[descriptor\] GDT base=(0x[0-9a-f]+) limit=39 IDT base=(0x[0-9a-f]+) limit=4095 entries=256",log)
 assert tables and objects["gdt"][0]==int(tables[1],16) and objects["idt"][0]==int(tables[2],16)
 total=sum(n for n,alignment in expected.values())
-assert f"[resources] retention=ok regions=8 bytes={total} overlaps=none" in log
+assert f"[resources] retention=ok regions=9 bytes={total} overlaps=none" in log
 plan=re.search(r"\[pmm\] regions=(\d+) pages=",log)
-assert plan and f"[resources] free_plan=ok regions={plan[1]} protected=8 bytes={total}" in log
+assert plan and f"[resources] free_plan=ok regions={plan[1]} protected=9 bytes={total}" in log
 assert log.index("[resources] retention=ok") < log.index("[progress] completed=0/7")
 assert log.index("[resources] free_plan=ok") < log.index("[pmm] allocated=2") < log.index("[heap] capacity=")
 
@@ -451,7 +451,7 @@ for i,row in enumerate(pe_rows):
         by_rva[va]=role
 assert all(any(r<=a-ib<b-ib<=end and role=="rw" for r,end,role in roles_by_section) for a,b in objects.values())
 assert all(any(r<=ip-ib<end and role=="rx" for r,end,role in roles_by_section) for ip in (li,ki))
-assert f"[pe] validated sections={count} image_bytes={img_bytes} header_bytes={hdr_bytes} entry_rva={entry_rva:#x} entry_roles=ok resources=8" in log
+assert f"[pe] validated sections={count} image_bytes={img_bytes} header_bytes={hdr_bytes} entry_rva={entry_rva:#x} entry_roles=ok resources=9" in log
 from collections import Counter
 expected=Counter(by_rva.get(rva,"gap") for rva in range(0,img_bytes,page))
 audit=re.findall(r"\[pe\] access role=(header|rx|ro|rw|gap) pages=(\d+) read=(\d+) write=(\d+) execute=(\d+) user=(\d+) excess_read=(\d+) excess_write=(\d+) excess_execute=(\d+) mismatch=(\d+)",log)
@@ -493,7 +493,7 @@ for row,(a,b,pol) in zip(plan_rows,target_ranges):
 assert sum(plan_counts.values())==np
 assert all(any(a<=ip<b and pol=="rx" for a,b,pol in target_ranges) for ip in (li,ki))
 assert all(any(a<=start<end<=b and pol=="rw" for a,b,pol in target_ranges) for start,end in objects.values())
-plan_summary=f"[protection] plan=ok ranges={len(target_ranges)} pages={np} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} unmapped={plan_counts['none']} entry_points=2 resources=8 supervisor_only=true wx=0 wp={str(wp).lower()} nxe={str(nxe).lower()} applied=false"
+plan_summary=f"[protection] plan=ok ranges={len(target_ranges)} pages={np} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} unmapped={plan_counts['none']} entry_points=2 resources=9 supervisor_only=true wx=0 wp={str(wp).lower()} nxe={str(nxe).lower()} applied=false"
 assert log.count(plan_summary)==1
 assert log.index("[pe] access_audit=ok") < log.index("[protection] range start=") < log.index("[protection] plan=ok") < log.index("[pmm] regions=")
 
@@ -533,3 +533,17 @@ assert len(all_leaves)==np and encoded_present==np-plan_counts["none"]
 summary=f"[pte] encode=ok leaf_words={np} present={encoded_present} absent={np-encoded_present} table_samples={len(links)} leaf_digest=0x{pte_digest(all_leaves):016x} table_digest=0x{pte_digest(links):016x} nonleaf_flags=0x3 active=false"
 assert log.count(summary)==1
 assert log.index("[protection] plan=ok") < log.index("[pte] format") < log.index("[pte] leaf_range") < log.index("[pte] encode=ok") < log.index("[pmm] regions=")
+
+# Page-table backing is an exact image-owned RW allocation, not part of
+# the currently active hierarchy, and all 64 frames must be rejected by PMM.
+ab,ae=objects["page_tables"]
+arena_frames=list(range(ab,ae,page))
+assert len(arena_frames)==64 and ae-ab==262144
+assert all(a&~mask==0 and a not in ha and a not in addresses for a in arena_frames)
+assert all(not ab<=int(p,16)<ae for p in allocated.groups())
+assert any(a<=ab<ae<=b and pol=="rw" for a,b,pol in target_ranges)
+assert any(a<=ab<ae<=b for a,b in union)
+assert log.count(f"[arena] validated base={ab:#x} end={ae:#x} pages=64 bytes=262144 root_candidate={ab:#x} owner=image-static disjoint=true retained=true identity=true writable=true excluded=true")==1
+assert log.count(f"[arena] empty=ok words=32768 pages=64 cr3_before={cr3:#x} cr3_after={cr3:#x} active=false")==1
+assert log.count("[arena] pmm_exclusion=ok frames=64")==1
+assert log.index("[pte] encode=ok") < log.index("[arena] validated") < log.index("[arena] empty=ok") < log.index("[pmm] regions=") < log.index("[arena] pmm_exclusion=ok") < log.index("[pmm] allocated=2")
