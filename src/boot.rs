@@ -424,6 +424,12 @@ fn map_in_loader(map: &[u8], stride: usize, address: u64, capacity: u64) -> Resu
 }
 
 impl<F> BootInfo<'_, F> {
+    // Additional retained image storage (e.g. the entry handoff packet).
+    pub fn check_retained_range(&self,address:u64,bytes:u64) -> Result<(),Error> {
+        map_layout(self.map.len(),self.stride,self.descriptor_version)?;
+        map_in_loader(self.map,self.stride,address,bytes)
+    }
+
     pub fn validate(&self) -> Result<MemorySummary, Error> {
         if self.version != VERSION
             || self.uefi_revision >> 16 < 2 || !(1..=EXIT_LIMIT).contains(&self.exit_attempt) {
@@ -557,6 +563,9 @@ mod tests {
         assert_eq!((boot.firmware.system.acpi,boot.firmware.system.smbios),((2,0x1000),(3,0x2000)));
         assert_eq!(boot.exit_attempt,2);
         assert_eq!(boot.map.len(),96);
+        assert_eq!(boot.check_retained_range(addr,144),Ok(()));
+        assert_eq!(boot.check_retained_range(0x100000,16),Err(Error::Range));
+        assert_eq!(boot.check_retained_range(addr,0),Err(Error::Range));
         assert_eq!(boot.validate().unwrap().free_pages,2);
     }
 

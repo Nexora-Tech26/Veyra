@@ -1,4 +1,4 @@
-# Velix loader handoff ABI v4 (Part 00054)
+# Velix loader handoff ABI v4 (Part 00055)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
@@ -85,3 +85,35 @@ non-loader descriptors. The `--test-handoff` image intentionally supplies an
 unsupported version and `--test-address` supplies an incorrect aligned address
 after ExitBootServices. The `--test-firmware` image corrupts a firmware revision byte to exercise the independently checked extension. The `--test-framebuffer` image corrupts a width byte, and normal boot verifies reconstructed geometry and pixels against the QEMU screendump. All negative images must halt before startup. These injected errors
 are absent from the published ISO.
+
+## Kernel entry ABI v1 (Part 00055)
+
+The EFI loader implementation lives in `src/loader.rs`. After a successful
+ExitBootServices, it clears IF and DF and publishes the 240-byte packet into
+16-byte-aligned static storage, then calls the non-returning, named
+`velix_entry` function with explicit AMD64 Microsoft x64 ("win64") ABI:
+
+| Register | Type | Meaning |
+|---|---|---|
+| RCX | u64 | Identity-mapped address of the published packet |
+| RDX | u64 | Packet byte count, exactly 240 |
+| R8 | u64 | Entry protocol version, exactly 1 (independent of wire ABI v4) |
+
+The caller follows the Win64 stack alignment and shadow-space convention.
+The storage state transitions once from empty to writing to ready to
+consumed, with release/acquire ordering; there is no reset or second
+publication. The entry validates version, exact size, alignment, nonzero
+non-overflowing extent, matching trusted static address, and ready state
+before copying from that trusted storage. An aligned but incorrect address is
+never dereferenced. The slot remains owned by the EFI image; its actual
+packet range must be covered by LoaderCode/LoaderData memory descriptors in
+the verified map. The immutable map backing remains separate.
+
+CI checks publication and consumption addresses, the ordering of receipts,
+and the entry rejection paths. `--test-entry` supplies an incorrect aligned
+address; `--test-entry-size` supplies a truncated length. Both must halt before
+kernel progress, without faulting. These features are excluded from the ISO.
+
+This boundary still uses the firmware-provided stack, local map storage and
+the local GOP capture. It does not expose a general pointer contract, export
+a dynamically loadable entry point, or produce a separate kernel executable.

@@ -6,6 +6,8 @@ mode=normal
 features=()
 marker=VEYRA_KERNEL_BOOT_OK
 case "${1:-}" in
+ --test-entry) mode=entry; features=(--features test-entry); shift;;
+ --test-entry-size) mode=entry-size; features=(--features test-entry-size); shift;;
  --test-framebuffer) mode=framebuffer; features=(--features test-framebuffer); shift;;
  --test-firmware) mode=firmware; features=(--features test-firmware); shift;;
  --test-address) mode=address; features=(--features test-address); shift;;
@@ -29,17 +31,17 @@ objdump -h -p out/BOOTX64.EFI >out/layout.txt
 grep -q 'pei-x86-64' out/layout.txt
 grep -q 'EFI application' out/layout.txt
 for section in .text .data .rdata .reloc; do grep -Fq "$section " out/layout.txt; done
-img=out/Veyra-Part00054-AMD64.img
+img=out/Veyra-Part00055-AMD64.img
 rm -f "$img"
 truncate -s 16M "$img"
 mformat -N 8 -i "$img" ::
 mmd -i "$img" ::EFI ::EFI/BOOT
 mcopy -i "$img" out/BOOTX64.EFI ::EFI/BOOT/
-iso=out/Veyra-Part00054-AMD64.iso
+iso=out/Veyra-Part00055-AMD64.iso
 rm -f "$iso"
 touch -d "@$SOURCE_DATE_EPOCH" "$img" out/BOOTX64.EFI
 xorriso -as mkisofs --modification-date=2026010100000000 --set_all_file_dates 2026010100000000 -V VEYRA -o "$iso" -e boot.img -no-emul-boot -graft-points "boot.img=$img" "EFI/BOOT/BOOTX64.EFI=out/BOOTX64.EFI"
-(cd out && sha256sum Veyra-Part00054-AMD64.iso > SHA256SUMS)
+(cd out && sha256sum Veyra-Part00055-AMD64.iso > SHA256SUMS)
 # Verify the published ISO, not only the staging files.
 (
     cd out
@@ -91,7 +93,19 @@ for i in {1..300}; do
         grep -Fq "[ERROR] [handoff] Rejected ABI: $expected" "$log"
     fi
     grep -Fq 'map_preflight=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00054_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00055_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]' "$log"; then exit 1; fi
+    mkdir -p "$root/out"
+    cp "$log" "$root/out/$mode-rejected.log"
+    exit 0
+ fi
+ if [[ $mode == entry || $mode == entry-size ]] && grep -Fxq 'VEYRA_BOOT_ERROR ENTRY_ABI' <<<"$snapshot"; then
+    cat "$log"
+    expected=Range
+    if [[ $mode == entry-size ]]; then expected=Layout; fi
+    grep -Fq "[ERROR] [entry] Rejected entry: $expected" "$log"
+    grep -Fq 'map_preflight=ok' "$log"
+    grep -Fq '[entry] published addr=' "$log"
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00055_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0

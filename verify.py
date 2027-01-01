@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00054_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00054_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00055_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00055_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00054_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00055_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00054_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00055_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -241,3 +241,14 @@ assert (int(width),int(height)) == im.size
 assert (fmt,pitch)==layout.groups()
 assert int(used)==int(pitch)*int(height)*(2 if fmt=="MASK16" else 4)
 assert log.index("[handoff] firmware_wire=ok") < log.index("[handoff] framebuffer_wire=ok") < log.index("[progress] completed=0/7")
+
+# Entry v1 is a separate ABI from the v4 wire packet. The published address
+# must be 16-byte aligned, match the consumed address, and not overlap the map.
+published=re.findall(r"\[entry\] published addr=(0x[0-9a-f]+) bytes=240 version=1",log)
+consumed=re.findall(r"\[entry\] entry_wire=ok addr=(0x[0-9a-f]+) bytes=240 version=1 abi=win64 storage=image-static consumed",log)
+assert len(published)==1 and published==consumed,(published,consumed)
+packet_addr=int(published[0],16)
+assert packet_addr>0 and packet_addr%16==0
+map_start=int(map_addr,16)
+assert packet_addr+240<=map_start or packet_addr>=map_start+int(capacity)
+assert log.index("[handoff] map_preflight=ok") < log.index("[entry] published") < log.index("[entry] entry_wire=ok") < log.index("[handoff] abi=4")

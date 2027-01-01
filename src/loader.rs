@@ -1,0 +1,148 @@
+//! UEFI firmware-facing loader. No firmware services are used after exit.
+use crate::{boot, entry, HANDOFF, screen, DISPLAY, serial, out, stop, velix_entry, log, Trace, Error, Info, Warn};
+use core::arch::asm;
+
+type Map =
+    unsafe extern "efiapi" fn(&mut usize, *mut u64, &mut usize, &mut usize, &mut u32) -> usize;
+type Exit = unsafe extern "efiapi" fn(usize, usize) -> usize;
+pub(crate) static mut BUFFER: [u64; boot::CAPACITY / 8] = [0; boot::CAPACITY / 8];
+
+// Firmware supplies readable EFI_TABLE_HEADERs. Validate before accessing fields.
+unsafe fn check_header(ptr: *const usize, services: bool) -> u32 {
+    if !ptr.is_null() && ptr.is_aligned() {
+        let fields = *ptr.add(1);
+        if boot::header_ok(*ptr as u64, fields as u32, (fields >> 32) as u32, services) {
+            return fields as u32;
+        }
+    }
+    serial(b"VEYRA_BOOT_ERROR EFI_HEADER\r\n");
+    stop()
+}
+
+#[no_mangle]
+pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
+    unsafe {
+        for (reg, value) in [(1, 0), (3, 128), (0, 1), (1, 0), (3, 3), (2, 199), (4, 11)] {
+            out(0x3f8 + reg, value);
+        }
+    }
+    serial(b"\r\n");
+    log(Trace, "uefi", format_args!("Entered EFI stub"));
+    // UEFI x64 SystemTable.BootServices and BootServices table offsets.
+    let revision = check_header(table, false);
+    let count = *table.add(104 / 8);
+    let base = *table.add(112 / 8);
+    if !boot::config_ok(base, count) {
+        serial(b"VEYRA_BOOT_ERROR CONFIG_TABLES\r\n");
+        stop()
+    }
+    let vendor = *table.add(24 / 8) as *const u16;
+    let fw_revision = *table.add(32 / 8).cast::<u32>();
+    // UEFI supplies a NUL-terminated CHAR16 string. Keep no firmware pointer.
+    let mut firmware = boot::Firmware::capture(fw_revision, count, |i| {
+        if vendor.is_null() || !vendor.is_aligned() { 0 } else { *vendor.add(i) }
+    });
+    // Only read the firmware-owned directory, never the advertised targets.
+    for i in 0..count.min(4096) {
+        let entry = (base + i * 24) as *const u8;
+        firmware.system.record(entry.cast::<[u8; 16]>().read(), entry.add(16).cast::<u64>().read());
+    }
+    let services = *table.add(96 / 8) as *const usize;
+    check_header(services, true);
+    if image == 0 || [56, 232, 320].iter().any(|offset| *services.add(*offset / 8) == 0) {
+        serial(b"VEYRA_BOOT_ERROR EFI_SERVICES\r\n");
+        stop()
+    }
+    DISPLAY = screen::locate(services);
+    let map: Map = core::mem::transmute(*services.add(56 / 8));
+    let exit: Exit = core::mem::transmute(*services.add(232 / 8));
+    for attempt in 1..=boot::EXIT_LIMIT {
+        let (mut size, mut key, mut stride, mut version) = (boot::CAPACITY, 0, 0, 0);
+        let status = map(
+            &mut size,
+            core::ptr::addr_of_mut!(BUFFER).cast(),
+            &mut key,
+            &mut stride,
+            &mut version,
+        );
+        if status != 0 {
+            log(
+                Error,
+                "uefi",
+                format_args!(
+                    "GetMemoryMap status={:#x} requested={} capacity={}",
+                    status,
+                    size,
+                    boot::CAPACITY
+                ),
+            );
+            break;
+        }
+        if let Err(e) = boot::map_layout(size,stride,version) {
+            log(Error,"uefi",format_args!("Memory map preflight failed: {:?} size={} stride={} version={}",e,size,stride,version));
+            break;
+        }
+        // Capture the integrity receipt before ExitBootServices. No EFI call
+        // or allocation occurs between GetMemoryMap and the exit attempt.
+        let checksum = {
+            let bytes = core::slice::from_raw_parts(core::ptr::addr_of!(BUFFER).cast::<u8>(),size);
+            boot::map_checksum(bytes)
+        };
+        // Isolated CI image: exercise the real firmware's stale-key rejection.
+        if cfg!(feature = "test-retry") && attempt == 1 { key ^= 1; }
+        let result = exit(image, key);
+        if result == 0 {
+            asm!("cli", "cld");
+            log(Info,"handoff",format_args!("map_preflight=ok entries={} attempt={} checksum={:#010x}",size/stride,attempt,checksum));
+            // The retained map storage stays in the image. Encode its real
+            // identity address/capacity, but never trust it as a raw pointer.
+            let addr = core::ptr::addr_of!(BUFFER) as u64;
+            let mut wire = match boot::encode_handoff(size,stride,version,checksum,revision,attempt,addr,boot::CAPACITY,&firmware) {
+                Ok(wire) => wire,
+                Err(e) => {
+                    log(Error,"handoff",format_args!("Cannot encode ABI: {:?}",e));
+                    serial(b"VEYRA_BOOT_ERROR HANDOFF_ENCODE\r\n");
+                    stop()
+                }
+            };
+            wire[boot::FRAMEBUFFER_OFFSET..].copy_from_slice(&screen::Screen::encode_wire(DISPLAY));
+            // Negative CI image only: corrupt ABI version after successful exit.
+            if cfg!(feature = "test-handoff") { wire[8] ^= 1; }
+            // Separate negative image: aligned but incorrect backing address.
+            if cfg!(feature = "test-address") { wire[48..56].copy_from_slice(&(addr+8).to_le_bytes()); }
+            // Corrupt a firmware revision byte in the isolated CI image.
+            if cfg!(feature = "test-firmware") { wire[boot::FIRMWARE_OFFSET] ^= 1; }
+            // Corrupt width without updating the checksum in the isolated CI image.
+            if cfg!(feature = "test-framebuffer") { wire[boot::FRAMEBUFFER_OFFSET+24] ^= 1; }
+            // Publish immutable bytes once, then cross the explicit AMD64 entry
+            // ABI using only integer arguments, not Rust aggregates or slices.
+            let address = match HANDOFF.publish(wire) {
+                Ok(address) => address,
+                Err(e) => {
+                    log(Error,"entry",format_args!("Cannot publish: {:?}",e));
+                    serial(b"VEYRA_BOOT_ERROR ENTRY_PUBLISH\r\n");
+                    stop()
+                }
+            };
+            log(Info,"entry",format_args!("published addr={:#x} bytes={} version={}",address,boot::HANDOFF_SIZE,entry::ABI));
+            let entry_address = if cfg!(feature="test-entry") { address+16 } else { address };
+            let entry_size = if cfg!(feature="test-entry-size") { boot::HANDOFF_SIZE as u64-1 } else { boot::HANDOFF_SIZE as u64 };
+            velix_entry(entry_address,entry_size,entry::ABI);
+        }
+        log(
+            Warn,
+            "uefi",
+            format_args!("ExitBootServices attempt={} status={:#x}", attempt, result),
+        );
+        if !boot::retry_exit(result,attempt) {
+            break;
+        }
+    }
+    if let Some(s) = DISPLAY {
+        s.error("UEFI HANDOFF ERROR")
+    }
+    log(Error, "uefi", format_args!("Memory map or handoff failed"));
+    serial(b"VEYRA_BOOT_ERROR\r\n");
+    stop()
+}
+

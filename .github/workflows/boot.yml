@@ -9,13 +9,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools xorriso python3-pil
       - run: rustc --edition 2021 --test src/acpi.rs -o /tmp/acpi-tests && /tmp/acpi-tests
       - run: rustc --edition 2021 --test src/init.rs -o /tmp/init-tests && /tmp/init-tests
       - run: rustc --edition 2021 --test src/heap.rs -o /tmp/heap-tests && /tmp/heap-tests
       - run: rustc --edition 2021 --test src/paging.rs -o /tmp/paging && /tmp/paging
+      - run: rustc --edition 2021 --test src/entry.rs -o /tmp/entry-tests && /tmp/entry-tests
       - run: rustc --edition 2021 --test src/boot.rs -o /tmp/boot-tests && /tmp/boot-tests
       - run: rustc --edition 2021 --test src/logger.rs -o /tmp/log-tests && /tmp/log-tests
       - run: rustc --edition 2021 --test src/screen.rs -o /tmp/screen-tests && /tmp/screen-tests
@@ -36,15 +37,17 @@ jobs:
       - run: ./boot.sh --test-address
       - run: ./boot.sh --test-firmware
       - run: ./boot.sh --test-framebuffer
+      - run: ./boot.sh --test-entry
+      - run: ./boot.sh --test-entry-size
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00054-AMD64
+          name: Veyra-Part00055-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00054-AMD64.iso
+            out/Veyra-Part00055-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -58,6 +61,8 @@ jobs:
             out/address-rejected.log
             out/firmware-rejected.log
             out/framebuffer-rejected.log
+            out/entry-rejected.log
+            out/entry-size-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*
