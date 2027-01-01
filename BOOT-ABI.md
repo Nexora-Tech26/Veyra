@@ -282,7 +282,7 @@ Wire ABI v5 and entry ABI v1 remain unchanged. After the image translation
 walk and its free-plan gate, a second read-only traversal visits all
 present branches reachable from the masked CR3 root. A frame must be fully
 owned UEFI RAM of type 1 through 6 before any of its 512 entries are read.
-The scanner uses at most 256 distinct frames and four/five recursion levels;
+The scanner uses at most 8192 distinct frames in static image storage and four/five recursion levels;
 same-level shared table references increase the shared counter but do not
 rescan a physical table, while cross-level reuse (including recursive
 mappings) is conservatively rejected. Nonpresent entries are ignored. PT

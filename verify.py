@@ -381,7 +381,7 @@ hier_rows=re.findall(r"\[paging\] hierarchy_frame base=(0x[0-9a-f]+) uefi_type=(
 hier_info=re.findall(r"\[paging\] hierarchy root=(0x[0-9a-f]+) frames=(\d+) image_frames=(\d+) extra=(\d+) slots=(\d+) absent=(\d+) links=(\d+) shared=(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) bytes=(\d+) levels=([45]) retained=true",log)
 assert len(hier_info)==1
 hr,hf,imf,ex,slots,absent,links,shared,h4,h2,h1,hbytes,hl=(int(v,0) for v in hier_info[0])
-assert hr==root and hl==levels and imf==tf and ex==hf-tf and tf<=hf<=256 and hbytes==hf*page
+assert hr==root and hl==levels and imf==tf and ex==hf-tf and tf<=hf<=8192 and hbytes==hf*page
 ha=[int(a,16) for a,k,l in hier_rows]
 assert len(ha)==hf and ha==sorted(set(ha)) and root in ha and set(addresses)<=set(ha)
 assert all(a>=page and a%page==0 and a<1<<47 and not ib<=a<ipe for a in ha)

@@ -332,38 +332,57 @@ pub struct HierarchyStats {
     pub leaf2m:u64,
     pub leaf1g:u64,
 }
-#[derive(Clone,Copy)]
-struct Node { base:u64, level:u8 }
+// Full firmware maps can cover much more virtual RAM than is installed.
+// Keep the larger inventory independent of the 256-frame image inventory;
+// the production instance lives in static image storage, not the BSP stack.
+pub const HIERARCHY_CAPACITY: usize = 8192;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct HierarchyNode { pub base:u64, pub kind:u32, pub level:u8 }
 
 pub struct Hierarchy {
-    tables:TableFrames,
-    // Nodes are in discovery order, unlike the address-sorted inventory.
-    nodes:[Node;TABLE_CAPACITY],
+    nodes:[HierarchyNode;HIERARCHY_CAPACITY],
+    count:usize,
     pub stats:HierarchyStats,
 }
 impl Hierarchy {
-    pub fn frames(&self)->&[TableFrame] { self.tables.frames() }
-    pub fn contains(&self,base:u64)->bool { self.tables.contains(base) }
+    pub const fn new()->Self {
+        Self{nodes:[HierarchyNode{base:0,kind:0,level:0};HIERARCHY_CAPACITY],count:0,
+             stats:HierarchyStats{slots:0,absent:0,links:0,shared:0,leaf4k:0,leaf2m:0,leaf1g:0}}
+    }
+    pub fn frames(&self)->&[HierarchyNode] { &self.nodes[..self.count] }
+    pub fn contains(&self,base:u64)->bool { self.frames().binary_search_by_key(&base,|n|n.base).is_ok() }
     pub fn level(&self,base:u64)->Option<u8> {
-        self.nodes[..self.frames().len()].iter().find(|n|n.base==base).map(|n|n.level)
+        self.frames().binary_search_by_key(&base,|n|n.base).ok().map(|i|self.nodes[i].level)
     }
     pub fn check_free(&self,free:impl IntoIterator<Item=(u64,u64)>)->Result<(),TableError> {
-        self.tables.check_free(free)
+        for (start,end) in free {
+            if start>=end || start%PAGE!=0 || end%PAGE!=0 { return Err(TableError::InvalidFreeRange); }
+            let i=self.frames().partition_point(|n|n.base<start);
+            if let Some(n)=self.frames().get(i) {
+                if n.base<end { return Err(TableError::FreeOverlap(n.base)); }
+            }
+        }
+        Ok(())
     }
     fn visit(&mut self,base:u64,level:u8,owned:&mut impl FnMut(u64)->Result<u32,TableError>,
              read:&mut impl FnMut(u64)->Option<u64>)->Result<(),HierarchyError> {
-        // table_base also rejects zero and physical frames outside the
-        // existing direct-access window. No read occurs before ownership.
         table_base(base)?;
-        if let Some(old)=self.level(base) {
-            if old!=level { return Err(HierarchyError::LevelReuse{frame:base,old,new:level}); }
-            self.stats.shared+=1;
-            return Ok(());
-        }
-        let count=self.frames().len();
+        let index=match self.frames().binary_search_by_key(&base,|n|n.base) {
+            Ok(i)=>{
+                let old=self.nodes[i].level;
+                if old!=level { return Err(HierarchyError::LevelReuse{frame:base,old,new:level}); }
+                self.stats.shared+=1;
+                return Ok(());
+            },
+            Err(i)=>i,
+        };
+        if self.count==HIERARCHY_CAPACITY { return Err(TableError::Capacity.into()); }
         let kind=owned(base)?;
-        self.tables.observe(base,kind)?;
-        self.nodes[count]=Node{base,level};
+        if !(1..=6).contains(&kind) { return Err(TableError::Unowned{frame:base,kind}.into()); }
+        self.nodes.copy_within(index..self.count,index+1);
+        self.nodes[index]=HierarchyNode{base,kind,level};
+        self.count+=1;
         for index in 0..512u16 {
             let addr=base+u64::from(index)*8;
             let entry=read(addr).ok_or(HierarchyError::Unreadable(addr))?;
@@ -384,13 +403,19 @@ impl Hierarchy {
         }
         Ok(())
     }
+    pub fn scan(&mut self,cr3:u64,la57:bool,mut owned:impl FnMut(u64)->Result<u32,TableError>,
+                mut read:impl FnMut(u64)->Option<u64>)->Result<(),HierarchyError> {
+        self.count=0;
+        self.stats=HierarchyStats::default();
+        self.visit(root_frame(cr3),if la57 {5} else {4},&mut owned,&mut read)
+    }
 }
 
-pub fn scan_hierarchy(cr3:u64,la57:bool,mut owned:impl FnMut(u64)->Result<u32,TableError>,
-                      mut read:impl FnMut(u64)->Option<u64>)->Result<Hierarchy,HierarchyError> {
-    let mut h=Hierarchy{tables:TableFrames::new(),nodes:[Node{base:0,level:0};TABLE_CAPACITY],
-                        stats:HierarchyStats::default()};
-    h.visit(root_frame(cr3),if la57 {5} else {4},&mut owned,&mut read)?;
+#[cfg(test)]
+fn scan_hierarchy(cr3:u64,la57:bool,owned:impl FnMut(u64)->Result<u32,TableError>,
+                  read:impl FnMut(u64)->Option<u64>)->Result<Hierarchy,HierarchyError> {
+    let mut h=Hierarchy::new();
+    h.scan(cr3,la57,owned,read)?;
     Ok(h)
 }
 
@@ -440,12 +465,17 @@ fn hierarchy_rejects_malformed_entries_and_unowned_before_read() {
 
 #[test]
 fn hierarchy_fails_closed_at_capacity() {
-    // 256 distinct children of one root exceed the 256-frame total limit.
-    let mut reads=0;
-    let err=scan_hierarchy(0x1000,false,|_|Ok(4),|a|{
-        reads+=1;
-        Some(if (0x1000..0x1800).contains(&a) { 0x2000+(a-0x1000)/8*4096 | 1 } else { 0 })
-    }).err();
-    assert_eq!(err,Some(HierarchyError::Table(TableError::Capacity)));
-    assert!(reads<=TABLE_CAPACITY*512);
+    // Pre-fill the fixed registry, then verify the next distinct frame
+    // fails before any ownership lookup or entry read. Existing nodes
+    // may still be shared without increasing the count.
+    let mut h=Hierarchy::new();
+    for i in 0..HIERARCHY_CAPACITY {
+        h.nodes[i]=HierarchyNode{base:(i as u64+1)*PAGE,kind:4,level:2};
+    }
+    h.count=HIERARCHY_CAPACITY;
+    assert_eq!(h.visit(PAGE,2,&mut |_|panic!("shared ownership"),&mut |_|panic!("shared read")),Ok(()));
+    assert_eq!(h.visit((HIERARCHY_CAPACITY as u64+1)*PAGE,2,&mut |_|panic!("capacity ownership"),
+        &mut |_|panic!("capacity read")),Err(HierarchyError::Table(TableError::Capacity)));
+    assert_eq!(h.frames().len(),HIERARCHY_CAPACITY);
+    assert_eq!(h.stats.shared,1);
 }

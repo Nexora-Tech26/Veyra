@@ -531,7 +531,11 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"paging",format_args!("table_free_plan=ok frames={}",table_frames.frames().len()));
     // Census all present branches, not merely those reached by image
     // translations. Ownership is checked before any frame is scanned.
-    let hierarchy=paging::scan_hierarchy(cr3,five,
+    // Static storage keeps the bounded 8192-frame census off the stack.
+    // Interrupts are disabled, and only the BSP reaches this boot phase.
+    static mut HIERARCHY_STORAGE:paging::Hierarchy=paging::Hierarchy::new();
+    let hierarchy=&mut *core::ptr::addr_of_mut!(HIERARCHY_STORAGE);
+    hierarchy.scan(cr3,five,
         |base|paging::table_frame_kind(info.map,info.stride,base),
         |addr|{
             let entry=core::ptr::read_volatile(addr as *const u64);
@@ -540,11 +544,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             if cfg!(feature="test-hierarchy-link") && addr==root+4088 { Some(129) } else { Some(entry) }
         }).unwrap_or_else(|e|hierarchy_error(e));
     for f in table_frames.frames() {
-        if !hierarchy.frames().contains(f) { hierarchy_error(paging::HierarchyError::MissingImageFrame(f.base)); }
+        if !hierarchy.frames().iter().any(|n|n.base==f.base && n.kind==f.kind) {
+            hierarchy_error(paging::HierarchyError::MissingImageFrame(f.base));
+        }
     }
     for f in hierarchy.frames() {
         if extent.contains_page(f.base) { hierarchy_error(paging::TableError::InImage(f.base).into()); }
-        log(Info,"paging",format_args!("hierarchy_frame base={:#x} uefi_type={} level={}",f.base,f.kind,hierarchy.level(f.base).unwrap()));
+        log(Info,"paging",format_args!("hierarchy_frame base={:#x} uefi_type={} level={}",f.base,f.kind,f.level));
     }
     let hs=hierarchy.stats;
     let full_count=hierarchy.frames().len();
