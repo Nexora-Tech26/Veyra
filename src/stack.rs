@@ -1,5 +1,5 @@
-//! Dedicated BSP entry stack. The low page contains a software canary, not
-//! an unmapped guard page: the firmware page tables remain active for now.
+//! Dedicated BSP entry stack. The low page contains a software canary in
+//! the active inherited map; the detached hierarchy deliberately omits it.
 pub const BYTES: u64 = 256 * 1024;
 pub const GUARD_BYTES: u64 = 4096;
 const PAGE: u64 = 4096;

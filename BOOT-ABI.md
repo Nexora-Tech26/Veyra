@@ -433,3 +433,8 @@ Wire ABI remains v5 (272 bytes). Audit live BSP control registers, CPU capabilit
 ## Part 00077 — execution continuity
 
 Wire ABI remains v5 (272 bytes). Audit actual RIP/RSP, stack headroom and guard canary, live descriptor registers, all registered resources and linked early exception routines in both address spaces. Require actual busy TSS descriptor, exact IST1 and correct unused TSS fields, all 256 live supervisor interrupt gates, expected vector addresses and the correct IST selection. Verify the detached candidate's exact permissions and inherited supervisor access. No hardware control changes or switches. Guard still mapped, recovery trampoline only planned, AP state not proven; activation explicitly blocked.
+
+
+## Part 00078 — detached BSP guard page
+
+Wire ABI remains v5 (272 bytes). Reserve the same exact BSP stack resource but override its low 4 KiB PE data page to nonpresent in candidate mappings. Validate inherited access and physical reservation, exact candidate raw zero and all 63 adjacent usable RW/NX leaves; verify the canary and unchanged active CR3. PMM rejects recycling the physical guard frame without changing accounting. The current inherited root still maps the page. Recovery trampoline and AP quiescence remain activation blockers.

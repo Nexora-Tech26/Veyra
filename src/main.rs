@@ -18,6 +18,7 @@ mod alias;
 mod ramcache;
 mod transition;
 mod continuity;
+mod guard;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -655,7 +656,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"pe",format_args!("access_audit=ok pages={} mismatch={} policy=diagnostic",pages,mismatches));
     // Build the future kernel-image protection plan from the validated PE
     // roles. Header and read-only sections share the same target policy.
-    let target=|va:u64|{
+    let guard=guard::Guard::new(bounds.base,bounds.top,extent.base(),extent.page_end()).unwrap_or_else(|e|guard_error(e));
+    let stack_resource=layout.ranges().iter().find(|r|r.kind==Kind::Stack).unwrap();
+    guard.ownership((stack_resource.start,stack_resource.end),
+        info.check_retained_range(guard.base(),stack::GUARD_BYTES).is_ok(),reservations.contains_page(guard.base()),
+        layout.ranges().iter().filter(|r|r.kind!=Kind::Stack).map(|r|(r.start,r.end)),
+        memory.plan.regions().iter().map(|r|(r.start,r.end))).unwrap_or_else(|e|guard_error(e));
+    let pe_target=|va:u64|{
         let rva=u32::try_from(va.checked_sub(header)?).ok()?;
         if rva>=sections.image_bytes {return None;}
         Some(match sections.page_role(rva) {
@@ -664,6 +671,22 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             pe::Role::Data=>protect::Policy::ReadWrite,
             pe::Role::Gap=>protect::Policy::Unmapped,
         })
+    };
+    // Override exactly one page of the underlying validated writable PE
+    // stack range. The physical ownership/retention plan is unchanged.
+    if pe_target(guard.base())!=Some(protect::Policy::ReadWrite){guard_error(guard::Error::Policy);}
+    let inherited_guard=paging::translate_flags(cr3,five,guard.base(),read_entry).unwrap_or_else(||guard_error(guard::Error::Inherited));
+    let inherited_access=paging::audit_permissions(guard.base(),guard.end(),controls,
+        |v|paging::translate_flags(cr3,five,v,read_entry),|_|paging::Required{execute:false,write:true})
+        .unwrap_or_else(|_|guard_error(guard::Error::Inherited));
+    if inherited_guard.physical!=guard.base()||inherited_access.supervisor_read!=1||inherited_access.supervisor_write!=1{
+        guard_error(guard::Error::Inherited);
+    }
+    stack::check_guard().unwrap_or_else(|_|guard_error(guard::Error::Inherited));
+    log(Info,"guard",format_args!("policy base={:#x} end={:#x} stack_top={:#x} usable_pages={} old_pa={:#x} old_leaf_size={} pe=rw target=none retained=true reserved=true pmm_excluded=true exclusive=true canary=ok active=false",
+        guard.base(),guard.end(),guard.top(),guard.usable_pages(),inherited_guard.physical,inherited_guard.size));
+    let target=|va:u64|{
+        if guard.contains(va){Some(protect::Policy::Unmapped)}else{pe_target(va)}
     };
     #[allow(unused_mut)]
     let mut protection=protect::Plan::build(header,extent.page_end(),target)
@@ -677,8 +700,12 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     protection.require(loader_ip,1,protect::Policy::ReadExecute).unwrap_or_else(|e|protection_error(e));
     protection.require(kernel_ip,1,protect::Policy::ReadExecute).unwrap_or_else(|e|protection_error(e));
     for r in layout.ranges() {
-        protection.require(r.start,r.bytes(),protect::Policy::ReadWrite)
-            .unwrap_or_else(|e|protection_error(e));
+        if r.kind==Kind::Stack{
+            protection.require(guard.base(),stack::GUARD_BYTES,protect::Policy::Unmapped).unwrap_or_else(|e|protection_error(e));
+            protection.require(guard.end(),r.end-guard.end(),protect::Policy::ReadWrite).unwrap_or_else(|e|protection_error(e));
+        }else{
+            protection.require(r.start,r.bytes(),protect::Policy::ReadWrite).unwrap_or_else(|e|protection_error(e));
+        }
     }
     for r in protection.ranges() {
         log(Info,"protection",format_args!("range start={:#x} end={:#x} pages={} policy={} leaf_permissions={:#018x}",
@@ -1227,6 +1254,29 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if !actual.same_controls(after){transition_error(transition::Error::Changed);}
     log(Info,"transition",format_args!("unchanged cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} control_mask={:#x} active=false",
         after.cr0,after.cr3,after.cr4,after.efer,after.flags,after.cs,transition::CONTROL_FLAGS));
+    // Late independent read of all 64 stack paths in the actual final
+    // detached root. The full raw census has already rejected aliases.
+    #[cfg(feature="test-guard-remap")]
+    {
+        fresh.map_identity(guard.base(),protect::Policy::ReadWrite.leaf_permissions()).unwrap_or_else(|e|fresh_error(e));
+        let leaf=fresh.lookup(guard.base()).unwrap().unwrap();
+        log(Info,"guard",format_args!("inject va={:#x} original=0x0 word={:#x}",guard.base(),leaf.physical|leaf.permissions));
+    }
+    #[cfg(feature="test-guard-neighbor")]
+    {
+        let old=fresh.inject_guard_remove(guard.end()).unwrap_or_else(|e|fresh_error(e));
+        log(Info,"guard",format_args!("inject va={:#x} original={:#x} word=0x0",guard.end(),old));
+    }
+    let guard_walk=guard::Walk{root:candidate_root,arena_start:arena_span.base(),arena_end:arena_span.end(),width:format.bits(),depth};
+    let checked_guard_pages=guard_walk.verify(guard,|frame,slot|Some(fresh.backing().read_word(frame,slot)),
+        |va,p|log(Info,"guard",format_args!("raw va={:#x} level={} slot={:#x} word={:#018x}",va,p.level,p.slot,p.word)))
+        .unwrap_or_else(|e|guard_error(e));
+    let guard_cr3:u64;
+    asm!("mov {}, cr3",out(reg)guard_cr3,options(nomem,nostack,preserves_flags));
+    if guard_cr3!=cr3{guard_error(guard::Error::Changed);}
+    stack::check_guard().unwrap_or_else(|_|guard_error(guard::Error::Inherited));
+    log(Info,"guard",format_args!("audit=ok absent=1 usable={} raw=true canary=ok cr3_before={:#x} cr3_after={:#x} active=false",
+        checked_guard_pages,cr3,guard_cr3));
     // Audit execution continuity using live descriptor registers and the
     // detached root. Do not execute the proposed transition or touch CR3.
     let (live_ip,live_sp):(u64,u64);
@@ -1244,7 +1294,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     }
     let headroom=continuity::stack(bounds.base,bounds.top,live_sp,stack::GUARD_BYTES).unwrap_or_else(|e|continuity_error(e));
     stack::check_guard().unwrap_or_else(|_|continuity_error(continuity::Error::Stack));
-    log(Info,"continuity",format_args!("live rip={:#x} rsp={:#x} stack_base={:#x} stack_top={:#x} headroom={} guard=canary-only gdtr={:#x} gdt_limit={} idtr={:#x} idt_limit={} tr={:#x} cs={:#x} ss={:#x}",
+    log(Info,"continuity",format_args!("live rip={:#x} rsp={:#x} stack_base={:#x} stack_top={:#x} headroom={} guard=canary-inherited-detached-absent gdtr={:#x} gdt_limit={} idtr={:#x} idt_limit={} tr={:#x} cs={:#x} ss={:#x}",
         live_ip,live_sp,bounds.base,bounds.top,headroom,live_regs.gdt,live_regs.gdtr_limit,live_regs.idt,live_regs.idtr_limit,live_regs.tr,live_regs.cs,live_regs.ss));
     let lookup=|va:u64|{
         let old=paging::translate_flags(cr3,five,va,|addr|{
@@ -1267,7 +1317,10 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         log(Info,"continuity",format_args!("range name={} start={:#x} end={:#x} pages={} role={} old=ok target=ok",name,start,start+bytes,n,role.label()));
         claims+=n;count+=1;
     };
-    for r in layout.ranges(){check(r.kind.label(),r.start,r.bytes(),continuity::Role::Rw);}
+    for r in layout.ranges(){
+        if r.kind==Kind::Stack{check("stack",guard.end(),r.end-guard.end(),continuity::Role::Rw);}
+        else{check(r.kind.label(),r.start,r.bytes(),continuity::Role::Rw);}
+    }
     check("rip",live_ip,15,continuity::Role::Rx);
     let [vectors,common,exception,report]=fault::continuity_symbols();
     check("vector_table",vectors,2048,continuity::Role::Ro);
@@ -1304,16 +1357,15 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         gate_pages+=continuity::range(addr,15,continuity::Role::Rx,lookup).unwrap_or_else(|e|continuity_error(e));
         log(Info,"continuity",format_args!("gate index={} lo={:#018x} hi={:#018x} target={:#x} vector={:#x} ist={}",index,lo,hi,addr,expect,if index==8{1}else{0}));
     }
-    // The guard remains mapped by the current PE-wide RW policy. The
-    // recovery trampoline has not been made executable/installed yet.
-    // These are explicit activation blockers, even with a clean CPU plan.
+    // The detached guard is absent, but the inherited canary is mapped.
+    // The recovery trampoline and AP quiescence remain explicit gates.
     core::mem::drop(check);
     let post_regs=continuity_registers();
     let post_state=transition_state();
     if post_regs!=live_regs||!actual.same_controls(post_state){continuity_error(continuity::Error::Changed);}
-    log(Info,"continuity",format_args!("audit=ok ranges={} page_claims={} gates=256 gate_page_claims={} guard_mapped=true guard_canary=ok inherited_root={:#x} detached_root={:#x} cpu_blockers={:#x} recovery=planned-only activation_blocked=true active=false",
+    log(Info,"continuity",format_args!("audit=ok ranges={} page_claims={} gates=256 gate_page_claims={} guard_mapped=false guard_canary=ok inherited_root={:#x} detached_root={:#x} cpu_blockers={:#x} recovery=planned-only activation_blocked=true active=false",
         count,claims,gate_pages,cr3,candidate_root,plan.blockers));
-    log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=not-installed ap_quiescence=unverified guard_unmap=pending"));
+    log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=not-installed ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
@@ -1355,6 +1407,10 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     }
     assert_eq!((frames.allocations,frames.releases,frames.remaining),snapshot);
     log(Info,"arena",format_args!("pmm_exclusion=ok frames={}",arena::CAPACITY));
+    let guard_snapshot=(frames.allocations,frames.releases,frames.remaining);
+    if a==guard.base()||b==guard.base()||frames.free_page(guard.base())!=Err(boot::FreeError::Invalid)||
+        guard_snapshot!=(frames.allocations,frames.releases,frames.remaining){guard_error(guard::Error::Ownership);}
+    log(Info,"guard",format_args!("pmm_exclusion=ok frame={:#x} free=rejected counters=unchanged",guard.base()));
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     frames.free_page(a).unwrap();
     assert_eq!(frames.free_page(a), Err(boot::FreeError::DoubleFree));
@@ -1527,7 +1583,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00077_READY\r\n");
+    serial(b"\r\nVEYRA_PART00078_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1795,5 +1851,12 @@ unsafe fn continuity_registers()->continuity::Registers {
 fn continuity_error(e:continuity::Error)->! {
     log(Error,"continuity",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR CONTINUITY\r\n");
+    stop()
+}
+
+
+fn guard_error(e:guard::Error)->! {
+    log(Error,"guard",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR STACK_GUARD_PLAN\r\n");
     stop()
 }

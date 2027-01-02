@@ -2,8 +2,8 @@
 //! Plans are pure metadata. No page tables or control registers are written.
 const PAGE:u64=4096;
 // PE inventory permits 16 sections: at most 16 section ranges, 17 gaps,
-// and the header. Adjacent ranges with equal target policy are merged.
-const CAPACITY:usize=34;
+// and the header. One guard overlay can split one range into three. Adjacent ranges with equal target policy are merged.
+const CAPACITY:usize=36;
 const NX:u64=1<<63;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

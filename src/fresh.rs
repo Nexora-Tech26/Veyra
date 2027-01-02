@@ -165,6 +165,14 @@ impl<'a> Builder<'a> {
         if word==0{return Ok(None);}
         self.format.decode_leaf(word).map(Some).map_err(|_|Error::InvalidLeaf{frame,slot})
     }
+    #[cfg(feature="test-guard-neighbor")]
+    pub fn inject_guard_remove(&mut self,va:u64)->Result<u64,Error>{
+        let (f,slot)=self.leaf_slot(va)?.ok_or(Error::Readback(va))?;
+        let word=self.arena.read_word(f,slot);
+        if self.format.encode_leaf(va,0x8000000000000003)?!=word{return Err(Error::Readback(va));}
+        self.arena.write_word(f,slot,0);
+        Ok(word)
+    }
     // Read every backing slot, including unused frames. Check links against
     // the allocation prefix and recorded levels, and enforce one parent.
     pub fn summary(&self)->Result<Summary,Error>{
