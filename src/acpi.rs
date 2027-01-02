@@ -118,6 +118,7 @@ pub struct Inventory {
     pub count: usize,
     pub rejected: usize,
     pub madt: u64,
+    pub madt_count: usize,
     pub fadt: u64,
     pub hpet: u64,
 }
@@ -135,7 +136,7 @@ pub unsafe fn scan(addr: u64, width: usize, map: &[u8], stride: usize) -> Result
         let child = u64::from_le_bytes(bytes);
         match inspect_table(child) {
             Ok((tag, _)) => match &tag {
-                b"APIC" => result.madt = child,
+                b"APIC" => { result.madt = child; result.madt_count += 1; },
                 b"FACP" => result.fadt = child,
                 b"HPET" => result.hpet = child,
                 _ => {}
@@ -210,6 +211,54 @@ pub unsafe fn madt(addr: u64, map: &[u8], stride: usize, emit: impl FnMut(Contro
     if tag != *b"APIC" { return Err("signature"); }
     records(len, get, |_| {})?;
     records(len, get, emit)
+}
+
+// Strict processor census for transition policy: unlike the diagnostic
+// MADT reader, retain disabled and online-capable processors as well.
+fn all_cpu_records(len:usize,byte:impl Fn(usize)->u8,mut emit:impl FnMut(u8,u32,u32,u32))
+    ->Result<usize,&'static str>{
+    records(len,&byte, |_| {})?;
+    let word=|p:usize|u32::from_le_bytes(core::array::from_fn(|i|byte(p+i)));
+    let mut p=44;
+    let mut n=0;
+    while p<len{
+        let kind=byte(p);let size=byte(p+1) as usize;
+        match kind{
+            0 if size==8=>{emit(kind,u32::from(byte(p+2)),u32::from(byte(p+3)),word(p+4));n+=1;}
+            9 if size==16&&byte(p+2)==0&&byte(p+3)==0=>{emit(kind,word(p+12),word(p+4),word(p+8));n+=1;}
+            // Recognized x86 non-processor records. Unknown/foreign record
+            // types block the single-CPU proof, not ordinary diagnostics.
+            1|2|3|4|5|10=>{},
+            _=>return Err("unsupported topology record"),
+        }
+        if n>256{return Err("CPU inventory capacity");}
+        p+=size;
+    }
+    Ok(n)
+}
+pub unsafe fn madt_cpu_records(addr:u64,map:&[u8],stride:usize,emit:impl FnMut(u8,u32,u32,u32))
+    ->Result<usize,&'static str>{
+    let get=|i:usize|core::ptr::read_volatile((addr+i as u64)as *const u8);
+    let (tag,len)=header(extent(addr,map,stride)?,get)?;
+    if tag!=*b"APIC"{return Err("signature");}
+    all_cpu_records(len,get,|_,_,_,_|{})?;
+    all_cpu_records(len,get,emit)
+}
+#[test]
+fn all_cpu_flags_and_full_id(){
+    let mut b=vec![0;44];
+    b.extend([0,8,7,3,0,0,0,0,0,8,9,4,2,0,0,0]);
+    b.extend([9,16,0,0,1,2,0,0,1,0,0,0,42,0,0,0]);
+    let mut got=Vec::new();
+    assert_eq!(all_cpu_records(b.len(),|i|b[i],|k,u,id,f|got.push((k,u,id,f))),Ok(3));
+    assert_eq!(got,[(0,7,3,0),(0,9,4,2),(9,42,513,1)]);
+}
+#[test]
+fn strict_cpu_shapes(){
+    for record in [vec![0,9,0,0,1,0,0,0,0],vec![9,16,1,0,1,0,0,0,1,0,0,0,1,0,0,0],vec![7,2],vec![77,2]]{
+        let mut b=vec![0;44];b.extend(record);
+        assert!(all_cpu_records(b.len(),|i|b[i],|_,_,_,_|panic!()).is_err());
+    }
 }
 
 #[test]

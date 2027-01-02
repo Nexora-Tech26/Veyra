@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00079_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00079_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00080_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00080_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00079_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00080_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00079_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00080_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00079_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00080_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -1157,3 +1157,82 @@ t_result,t0,t3,t4,te,tf,tc,trsp,trip=map(lambda x:int(x,0),unique(r"\[trampoline
 assert (t_result,t0,t3,t4,te,tc,trsp,trip)==(1,s0,s3,s4,se,scs,esp,ret) and tf&mask==sf&mask
 assert log.index(expected_cont)<log.index("[trampoline] range name=code")<log.index("[trampoline] record index=15")<log.index("[trampoline] sample index=0")<log.index("[trampoline] range name=frame")<log.index("[trampoline] audit=ok")<log.index("[continuity] recovery")<log.index("[pmm] regions=")
 assert "[trampoline] inject" not in log
+
+# Independent topology policy reconstruction from actual MADT records and
+# CPUID/APIC readbacks. Counts describe firmware inventory, not running APs.
+root_rows=re.findall(r"\[cpu-topology\] root name=(XSDT|RSDT) madt=(0x[0-9a-f]+) copies=(\d+) rejected=(\d+) valid=(true|false)",log)
+assert len(root_rows)==2 and len({r[1] for r in root_rows})==1
+for name,addr,copies,reject,valid in root_rows:
+    inventory_row=re.search(rf"\[acpi\] {name} entries=\d+ rejected=0 MADT=(0x[0-9a-f]+)",log)
+    assert inventory_row and inventory_row[1]==addr and copies=="1" and reject=="0" and valid=="true"
+assert log.count(f"[cpu-topology] roots checked=2 selected={int(root_rows[0][1],16):#x} valid=true")==1
+raw_cpu_rows=re.findall(r"\[cpu-topology\] record kind=(\d+) uid=(\d+) id=(\d+) flags=(0x[0-9a-f]+) injected=(true|false)",log)
+actual_entries=[tuple(int(x,0) for x in row[:4]) for row in raw_cpu_rows if row[4]=="false"]
+injected_entries=[tuple(int(x,0) for x in row[:4]) for row in raw_cpu_rows if row[4]=="true"]
+nvcpu=int(os.getenv("VCPUS","1"))
+assert len(actual_entries)==nvcpu and all(f&1 for _,_,_,f in actual_entries)
+assert sorted(e[2] for e in actual_entries)==sorted(map(int,re.findall(r"\[madt\] cpu apic_id=(\d+)",log)))
+assert log.count(f"[cpu-topology] census records={nvcpu} complete=true valid=true")==1
+if mode=="topology-possible":assert injected_entries==[(9,0x80000000,128,2)]
+else:assert not injected_entries
+entries80=actual_entries+injected_entries
+cpu_row=unique(r"\[cpu-topology\] cpu max=(0x[0-9a-f]+) ebx1=(0x[0-9a-f]+) ecx1=(0x[0-9a-f]+) edx1=(0x[0-9a-f]+) apic_raw=(0x[0-9a-f]+) apic_read=(true|false) x2id=(\d+) x2read=(true|false) leaf=(0x[0-9a-f]+) levels=(\d+)")
+mx,raw_ebx,ce,cd,ap=map(lambda x:int(x,16),cpu_row[:5])
+ap_read=cpu_row[5]=="true";xid=int(cpu_row[6]);xread=cpu_row[7]=="true";tleaf=int(cpu_row[8],16);nlevels=int(cpu_row[9])
+assert (mx,ce,cd)==(mb,c1,d1)
+assert ap_read and "[irq] APIC=true" in log
+assert f"[irq] LAPIC base={ap&0x000ffffffffff000:#x} enabled={tbool(ap&2048)} x2mode={tbool(ap&1024)} bsp={tbool(ap&256)}" in log
+injects=re.findall(r"\[cpu-topology\] inject leaf1_ebx original=(0x[0-9a-f]+) view=(0x[0-9a-f]+)",log)
+if mode=="topology-id":
+    assert len(injects)==1 and tuple(map(lambda x:int(x,16),injects[0]))==(raw_ebx,raw_ebx^(1<<24))
+    vebx=raw_ebx^(1<<24)
+else:
+    assert not injects
+    vebx=raw_ebx
+levels80=[tuple(int(x,0) for x in row) for row in re.findall(r"\[cpu-topology\] level index=(\d+) eax=(0x[0-9a-f]+) ebx=(0x[0-9a-f]+) ecx=(0x[0-9a-f]+) edx=(0x[0-9a-f]+)",log)]
+assert len(levels80)==nlevels
+tblock=0
+logical=(vebx>>16)&255;leaf_id=vebx>>24;full=None;lmax=0;bad=False
+if tleaf:
+    if tleaf not in (0xb,0x1f) or mx<tleaf or not 2<=nlevels<=8:bad=True
+    else:
+        kinds=set();ps=pn=0
+        for i,(idx,ax,bx,cx,dx) in enumerate(levels80):
+            num=bx&65535;kind=(cx>>8)&255;shift=ax&31
+            if idx!=i or cx&255!=i:bad=True
+            if i==nlevels-1:
+                if num or kind:bad=True
+                continue
+            if not num or not 0<kind<32 or num>1<<shift or shift<ps or num<pn or kind in kinds:bad=True
+            kinds.add(kind)
+            if full is None:full=dx
+            elif full!=dx:bad=True
+            ps,pn=shift,num;lmax=max(lmax,num)
+        if not lmax:bad=True
+elif nlevels:bad=True
+tid=leaf_id
+if full is not None:
+    if full&255!=leaf_id:tblock|=8
+    tid=full
+if logical>1 or lmax>1 or cd&(1<<28) and logical!=1 or bad or mx<1:tblock|=32
+if not (cd&512 and cd&32 and ap_read and ap&256 and ap&2048):tblock|=4
+if ap&1024:
+    if not ce&(1<<21) or not xread:tblock|=4
+    if xread:
+        if xid&255!=leaf_id or full is not None and full!=xid:tblock|=8
+        tid=xid
+elif xread or tid>255:tblock|=8
+if not entries80 or len(entries80)>256 or len({e[1] for e in entries80})!=len(entries80) or len({e[2] for e in entries80})!=len(entries80) or any(k not in (0,9) or k==0 and (u>255 or a>=255) or k==9 and a==0xffffffff or f&~3 for k,u,a,f in entries80):tblock|=2
+en=sum(bool(f&1) for _,_,_,f in entries80)
+on=sum(f&3==2 for _,_,_,f in entries80)
+dis=sum(f&3==0 for _,_,_,f in entries80)
+bspmatch=sum(a==tid and bool(f&1) for _,_,a,f in entries80)
+if bspmatch!=1:tblock|=8
+if len(entries80)!=1 or en!=1 or on or dis:tblock|=16
+gate80=f"[cpu-topology] gate blockers={tblock:#x} records={len(entries80)} enabled={en} online_only={on} disabled={dis} bsp_id={tid} bsp_matches={bspmatch} logical_max={logical} level_max={lmax} single_cpu_eligible={tbool(tblock==0)} cpu_plan_blockers={b:#x} ap_quiescence=unverified activation_blocked=true active=false"
+assert log.count(gate80)==1,gate80
+if mode=="topology-id":assert tblock&8 and nvcpu==1
+elif mode=="topology-possible":assert tblock&16 and on==1 and nvcpu==1
+elif nvcpu>1:assert tblock&16 and en==nvcpu
+else:assert tblock==0 and bspmatch==1,gate80
+assert log.index("[trampoline] audit=ok")<log.index("[cpu-topology] cpu max=")<log.index(gate80)<log.index("[continuity] recovery")<log.index("[pmm] regions=")

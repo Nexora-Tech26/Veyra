@@ -20,6 +20,7 @@ mod transition;
 mod continuity;
 mod guard;
 mod trampoline;
+mod smp;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -415,19 +416,31 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         Some(total) => log(Info,"topology",format_args!("system_KiB={}",total)),
         None => log(Warn,"topology",format_args!("Total unavailable: inconsistent or incomplete records")),
     }
+    let mut cpu_inventory=smp::Inventory::new();
+    let mut cpu_roots_ok=false;
+    let mut cpu_root_count=0usize;
+    let mut cpu_madt=0u64;
     match acpi::inspect(t.acpi.1, info.map, info.stride) {
         Ok(root) => { log(Info, "acpi", format_args!(
             "RSDP revision={} checksums=ok rsdt={:#x} xsdt={:#x}",
             root.revision, root.rsdt, root.xsdt));
+            cpu_roots_ok=true;
             let mut found = false;
             let mut power_found = false;
             let mut timer_found = false;
             for (name, addr, width) in [("XSDT", root.xsdt, 8), ("RSDT", root.rsdt as u64, 4)] {
                 if addr == 0 { continue; }
+                cpu_root_count+=1;
                 match acpi::scan(addr, width, info.map, info.stride) {
                     Ok(tables) => { log(Info, "acpi", format_args!(
                         "{} entries={} rejected={} MADT={:#x} FADT={:#x} HPET={:#x}",
                         name, tables.count, tables.rejected, tables.madt, tables.fadt, tables.hpet));
+                        let valid=tables.madt!=0&&tables.madt_count==1&&tables.rejected==0&&
+                            (cpu_madt==0||cpu_madt==tables.madt);
+                        if !valid{cpu_roots_ok=false;}
+                        if cpu_madt==0{cpu_madt=tables.madt;}
+                        log(Info,"cpu-topology",format_args!("root name={} madt={:#x} copies={} rejected={} valid={}",
+                            name,tables.madt,tables.madt_count,tables.rejected,valid));
                         if !timer_found && tables.hpet != 0 {
                             match acpi::hpet(tables.hpet, info.map, info.stride) {
                                 Ok(h) => {
@@ -477,11 +490,27 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
                             }
                         }
                     },
-                    Err(reason) => log(Warn, "acpi", format_args!("{} skipped: {}", name, reason)),
+                    Err(reason) => {
+                        cpu_roots_ok=false;
+                        log(Warn,"cpu-topology",format_args!("root name={} unavailable",name));
+                        log(Warn, "acpi", format_args!("{} skipped: {}", name, reason));
+                    },
                 }
             }
         },
         Err(reason) => log(Warn, "acpi", format_args!("RSDP skipped: {}", reason)),
+    }
+    cpu_roots_ok&=cpu_root_count!=0&&cpu_madt!=0;
+    log(Info,"cpu-topology",format_args!("roots checked={} selected={:#x} valid={}",cpu_root_count,cpu_madt,cpu_roots_ok));
+    if cpu_madt!=0{
+        match acpi::madt_cpu_records(cpu_madt,info.map,info.stride,|kind,uid,id,flags|{
+            log(Info,"cpu-topology",format_args!("record kind={} uid={} id={} flags={:#x} injected=false",kind,uid,id,flags));
+            cpu_inventory.add(smp::Entry{kind,uid,id,flags});
+        }){
+            Ok(n)=>{cpu_inventory.complete=n==cpu_inventory.entries().len();
+                log(Info,"cpu-topology",format_args!("census records={} complete={} valid={}",n,cpu_inventory.complete,!cpu_inventory.invalid));},
+            Err(e)=>log(Warn,"cpu-topology",format_args!("census unavailable: {}",e)),
+        }
     }
     advance(&mut progress,Stage::Map,"Memory map validated");
     let mut mapped = 0u8;
@@ -1410,6 +1439,26 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         stack::check_guard().is_err(){trampoline_error(trampoline::Error::Changed);}
     log(Info,"trampoline",format_args!("audit=ok result={} cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} frame_rsp={:#x} return={:#x} record_unchanged=true guard=ok active=false",
         result,final_state.cr0,final_state.cr3,final_state.cr4,final_state.efer,final_state.flags,final_state.cs,entry_sp,return_ip));
+    // Pure policy gate based on the real BSP and all reported CPU records.
+    // Even a passing single-CPU candidate is not an AP-quiescence proof.
+    let actual_cpu=topology_cpu();
+    let mut cpu_view=actual_cpu;
+    if cfg!(feature="test-topology-id"){
+        cpu_view.ebx^=1<<24;
+        log(Info,"cpu-topology",format_args!("inject leaf1_ebx original={:#x} view={:#x}",actual_cpu.ebx,cpu_view.ebx));
+    }
+    if cfg!(feature="test-topology-possible"){
+        let e=smp::Entry{kind:9,uid:0x80000000,id:128,flags:2};
+        log(Info,"cpu-topology",format_args!("record kind={} uid={} id={} flags={:#x} injected=true",e.kind,e.uid,e.id,e.flags));
+        cpu_inventory.add(e);
+    }
+    let topology_gate=smp::evaluate(cpu_roots_ok,&cpu_inventory,cpu_view);
+    if !final_state.same_controls(transition_state())||final_regs!=continuity_registers()||
+        actual_cpu!=topology_cpu_quiet(){trampoline_error(trampoline::Error::Changed);}
+    log(Info,"cpu-topology",format_args!("gate blockers={:#x} records={} enabled={} online_only={} disabled={} bsp_id={} bsp_matches={} logical_max={} level_max={} single_cpu_eligible={} cpu_plan_blockers={:#x} ap_quiescence=unverified activation_blocked=true active=false",
+        topology_gate.blockers,cpu_inventory.entries().len(),topology_gate.enabled,topology_gate.online,
+        topology_gate.disabled,topology_gate.id,topology_gate.bsp_matches,topology_gate.logical_max,
+        topology_gate.level_max,topology_gate.blockers==0,plan.blockers));
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1628,7 +1677,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00079_READY\r\n");
+    serial(b"\r\nVEYRA_PART00080_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1910,4 +1959,46 @@ fn trampoline_error(e:trampoline::Error)->! {
     log(Error,"trampoline",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR TRAMPOLINE\r\n");
     stop()
+}
+
+unsafe fn topology_msr(index:u32)->u64{
+    let (lo,hi):(u32,u32);
+    asm!("rdmsr",in("ecx")index,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
+    (u64::from(hi)<<32)|u64::from(lo)
+}
+unsafe fn topology_cpu_quiet()->smp::Cpu{
+    use core::arch::x86_64::{__cpuid,__cpuid_count};
+    let max=__cpuid(0).eax;
+    let f=__cpuid(1);
+    let base=(f.edx&(1<<9)!=0&&f.edx&(1<<5)!=0).then(||topology_msr(0x1b));
+    let x2=if f.ecx&(1<<21)!=0&&base.is_some_and(|v|v&0xc00==0xc00){
+        // Architectural x2APIC ID register, readable only in enabled mode.
+        u32::try_from(topology_msr(0x802)).ok()
+    }else{None};
+    let mut c=smp::Cpu{max,ebx:f.ebx,ecx:f.ecx,edx:f.edx,apic_base:base,x2id:x2,
+        leaf:0,levels:[smp::Level::default();8],n:0};
+    for leaf in [0x1f,0xb]{
+        if max<leaf{continue;}
+        let first=__cpuid_count(leaf,0);
+        if first.ebx&65535==0&&first.ecx&0xff00==0{continue;}
+        c.leaf=leaf;
+        for i in 0..c.levels.len(){
+            let v=__cpuid_count(leaf,i as u32);
+            c.levels[i]=smp::Level{eax:v.eax,ebx:v.ebx,ecx:v.ecx,edx:v.edx};
+            c.n=i+1;
+            if v.ebx&65535==0||v.ecx&0xff00==0{break;}
+        }
+        break;
+    }
+    c
+}
+unsafe fn topology_cpu()->smp::Cpu{
+    let c=topology_cpu_quiet();
+    log(Info,"cpu-topology",format_args!("cpu max={:#x} ebx1={:#x} ecx1={:#x} edx1={:#x} apic_raw={:#x} apic_read={} x2id={} x2read={} leaf={:#x} levels={}",
+        c.max,c.ebx,c.ecx,c.edx,c.apic_base.unwrap_or(0),c.apic_base.is_some(),
+        c.x2id.unwrap_or(0),c.x2id.is_some(),c.leaf,c.n));
+    for (i,l) in c.levels[..c.n].iter().enumerate(){
+        log(Info,"cpu-topology",format_args!("level index={} eax={:#x} ebx={:#x} ecx={:#x} edx={:#x}",i,l.eax,l.ebx,l.ecx,l.edx));
+    }
+    c
 }
