@@ -25,6 +25,7 @@ mod activation;
 mod recovery;
 mod recovery_stack;
 mod alternate;
+mod switchplan;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -946,6 +947,27 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     let mut audited_digest=audited.arena_digest;
     // Prepare device mapping prerequisites before extending the detached tables.
     // The dependency on the inherited framebuffer mapping remains explicit.
+    // Retain a baseline of every inherited table word before the cache and
+    // activation audits. Only hardware-maintained accessed/dirty bits are
+    // masked; all non-A/D bits and physical slot addresses are hashed.
+    let inherited_fingerprint=|inject:bool|{
+        let mut d=pte::Digest::new();
+        for f in hierarchy.frames(){
+            for i in 0..512u64{
+                let addr=f.base+i*8;
+                let old=core::ptr::read_volatile(addr as *const u64);
+                let mut word=old;
+                if inject&&cfg!(feature="test-switchplan-inherited")&&f.base==hierarchy.frames().last().unwrap().base&&i==511{
+                    word^=2;
+                    log(Info,"switchplan",format_args!("inject inherited address={:#x} original={:#x} word={:#x}",addr,old,word));
+                }
+                d.observe(addr,word&!0x60);
+            }
+        }
+        d.value()
+    };
+    let inherited_baseline=inherited_fingerprint(false);
+    log(Info,"switchplan",format_args!("inherited baseline={:#018x} frames={} slots={} ignored_mask=0x60",inherited_baseline,full_count,full_count*512));
     let pat_supported=features.edx&(1<<16)!=0&&features.edx&(1<<5)!=0;
     let mtrr_supported=features.edx&(1<<12)!=0&&features.edx&(1<<5)!=0;
     let pat_raw=if pat_supported {
@@ -957,6 +979,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     let cd=cr0&(1<<30)!=0;
     let nw=cr0&(1<<29)!=0;
     let snapshot;
+    let mtrr_baseline;
     let fb_blocked;
     if let Some(s)=info.framebuffer {
         let (base,used,aperture)=s.aperture();
@@ -989,7 +1012,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         // change. Preserve the inherited PAT selector when evaluating a
         // candidate. Actual transition, alias and AP checks remain separate.
         let mut tally=mtrr::Tally::default();
-        snapshot=capture_mtrr(format.bits(),mtrr_supported);
+        (snapshot,mtrr_baseline)=capture_mtrr(format.bits(),mtrr_supported);
         if let Some(snap)=snapshot.as_ref(){
             // Sweep full inherited leaves (including portions outside the
             // used framebuffer) before classifying each intersecting page.
@@ -1182,7 +1205,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         log(Info,"fbmap",format_args!("absent=true applied=false"));
         log(Info,"device-tree",format_args!("skipped=no-framebuffer active=false"));
         log(Info,"alias",format_args!("skipped=no-framebuffer blocked=true active=false"));
-        snapshot=capture_mtrr(format.bits(),mtrr_supported);
+        (snapshot,mtrr_baseline)=capture_mtrr(format.bits(),mtrr_supported);
         fb_blocked=true;
     }
     // Ordinary RAM must remain WB under both the inherited mapping and
@@ -1714,6 +1737,112 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err(){alternate_error(alternate::Error::Controls);}
     log(Info,"alternate",format_args!("audit=ok entry={:#x} return={:#x} original_rsp={:#x} restored_rsp={:#x} root={:#x} checksum={:#018x} guard=ok scrub=ok switched=true candidate_active=false",
         alt_obs.words[2],alt_obs.words[3],source_frame,alt_obs.words[6],alt_obs.words[7],alt_context.checksum));
+    // Bind both the actual alternate-stack receipt and the earlier
+    // activation/recovery records to fresh, independent preflight reads.
+    let switch_state=transition_state();
+    let fresh_cpu=topology_cpu_quiet();
+    let cp1=core::arch::x86_64::__cpuid(1);
+    let cp0=core::arch::x86_64::__cpuid(0).eax;
+    let (fresh_b7,fresh_c7)=if cp0>=7{let c=core::arch::x86_64::__cpuid_count(7,0);(c.ebx,c.ecx)}else{(0,0)};
+    let fresh_ext=core::arch::x86_64::__cpuid(0x80000001).edx;
+    let fresh_width=(core::arch::x86_64::__cpuid(0x80000008).eax&255) as u8;
+    if !decision_state.same_controls(switch_state)||final_regs!=continuity_registers()||fresh_cpu!=actual_cpu||
+        (cp0,cp1.edx,cp1.ecx,fresh_b7,fresh_c7,fresh_ext,fresh_width)!=(max_basic,caps.edx,caps.ecx,caps.ebx7,caps.ecx7,caps.ext_edx,caps.width){
+        switchplan_error(switchplan::Error::Changed);
+    }
+    let topology_again=smp::evaluate(cpu_roots_ok,&cpu_inventory,cpu_view);
+    let mp_again=info.mp.compare(cpu_roots_ok&&cpu_inventory.complete&&!cpu_inventory.invalid,
+        cpu_inventory.entries().iter().map(|e|(e.id,e.flags&1!=0)),topology_again.id);
+    let mp_wire_again=u32::from_le_bytes(wire[mp_checksum_at..mp_checksum_at+4].try_into().unwrap());
+    if topology_again!=topology_gate||mp_again!=mp_gate||mp_wire_again!=mp_receipt||
+        decision.validate(evidence)!=Ok(decision_blockers)||evidence.audits!=activation::ALL_AUDITS{
+        switchplan_error(switchplan::Error::Changed);
+    }
+    let late_inherited=inherited_fingerprint(true);
+    let late_arena=digest_arena(false);
+    let late_pat=if pat_supported{switch_msr(0x277)}else{0};
+    let late_mtrr=switch_mtrr_digest(format.bits(),mtrr_supported);
+    if late_inherited!=inherited_baseline{
+        log(Info,"switchplan",format_args!("inherited changed baseline={:#018x} read={:#018x}",inherited_baseline,late_inherited));
+        switchplan_error(switchplan::Error::Changed);
+    }
+    if late_arena!=after_digest||late_pat!=pat_raw||late_mtrr!=mtrr_baseline||
+        (ram.blocked()||aliases.blocked(Some((0,6))))!=ram_blocked{
+        switchplan_error(switchplan::Error::Changed);
+    }
+    let mut late_global=0u64;
+    for f in 0..arena::CAPACITY{for slot in 0..arena::WORDS{if fresh.backing().read_word(f,slot)&256!=0{late_global+=1;}}}
+    if late_global!=candidate_globals{switchplan_error(switchplan::Error::Changed);}
+    let actual_plan=transition::plan(caps,switch_state,depth,candidate_root,ram_blocked||fb_blocked,late_global);
+    let mut switch_view=switch_state;switch_view.cr4=view.cr4;
+    let view_plan=transition::plan(caps,switch_view,depth,candidate_root,ram_blocked||fb_blocked,late_global);
+    if view_plan.blockers!=plan.blockers||view_plan.actions()!=plan.actions(){switchplan_error(switchplan::Error::Changed);}
+    if guard_walk.verify(guard,|f,s|Some(fresh.backing().read_word(f,s)),|_,_|{}).ok()!=Some(63)||
+        guard_walk.verify(recovery_guard,|f,s|Some(fresh.backing().read_word(f,s)),|_,_|{}).ok()!=Some(15)||
+        stack::check_guard().is_err()||recovery_stack::Storage::verify(recovery_stack_ptr).is_err(){
+        switchplan_error(switchplan::Error::Changed);
+    }
+    for (start,bytes,role) in [(alt_start,alt_end-alt_start,continuity::Role::Rx),
+        (recovery_base,recovery::PAGE,continuity::Role::Rw),(alt_addr,alternate::OBS_BYTES,continuity::Role::Rw),
+        (geometry.floor,geometry.top-geometry.floor,continuity::Role::Rw),(source_frame,40,continuity::Role::Rw)]{
+        continuity::range(start,bytes,role,lookup).unwrap_or_else(|_|switchplan_error(switchplan::Error::Changed));
+    }
+    let late_alt_hash=trampoline::hash((alt_start..alt_end).map(|a|core::ptr::read_volatile(a as *const u8)));
+    let late_record=recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|_|switchplan_error(switchplan::Error::Changed));
+    alt_context.validate(alt_obs,alt_result).unwrap_or_else(|_|switchplan_error(switchplan::Error::Sample));
+    if late_alt_hash!=alt_hash||late_record!=bound_record||!switch_state.same_controls(transition_state()){
+        switchplan_error(switchplan::Error::Changed);
+    }
+    log(Info,"switchplan",format_args!("recheck=ok inherited={:#018x} arena={:#018x} pat={:#018x} mtrr={:#018x} code={:#018x} live_cpu={:#x} view_cpu={:#x} topology={:#x} mp={:#x} globals={} guards=ok controls=unchanged active=false",
+        late_inherited,late_arena,late_pat,late_mtrr,late_alt_hash,actual_plan.blockers,view_plan.blockers,topology_again.blockers,mp_again.blockers,late_global));
+    let switch_evidence=switchplan::Evidence{
+        controls:evidence.controls,target:candidate_root,view_cr4:switch_view.cr4,live_cpu:actual_plan.blockers,view_cpu:view_plan.blockers,
+        activation_checksum:decision.words[19],activation_blockers:decision_blockers,recovery_checksum:late_record.words[recovery::CHECKSUM],
+        arena_digest:late_arena,inherited_digest:late_inherited,pat:late_pat,mtrr_digest:late_mtrr,
+        code:[alt_start,alt_end,alt_leaf,alt_return,late_alt_hash],stack:late_record.stack(),slot:recovery_base,obs:alt_addr,
+        sample:alt_obs.words,frame:real_frame};
+    let model=switch_evidence.model().unwrap_or_else(|e|switchplan_error(e));
+    if model.allowed&&(model.forward().len()!=view_plan.actions().len()||
+        !model.forward().iter().zip(view_plan.actions()).all(|(a,b)|{let (name,value)=b.data();a.label()==name&&a.value==value})){
+        switchplan_error(switchplan::Error::Sequence);
+    }
+    let mut switch_record=switchplan::Record::new(switch_evidence).unwrap_or_else(|e|switchplan_error(e));
+    for (i,w) in switch_record.words.iter().enumerate(){log(Info,"switchplan",format_args!("record index={} word={:#018x}",i,w));}
+    if cfg!(feature="test-switchplan-stale"){
+        let old=switch_record.words[24];switch_record.words[24]^=1;
+        switch_record.words[switchplan::CHECKSUM]=switchplan::checksum(&switch_record.words[..switchplan::CHECKSUM]);
+        log(Info,"switchplan",format_args!("inject stale index=24 original={:#x} word={:#x} resealed={:#x}",old,switch_record.words[24],switch_record.words[switchplan::CHECKSUM]));
+    }
+    if cfg!(feature="test-switchplan-policy"){
+        let old=switch_record.words[46];switch_record.words[46]&=!switchplan::DEFERRED;
+        switch_record.words[switchplan::CHECKSUM]=switchplan::checksum(&switch_record.words[..switchplan::CHECKSUM]);
+        log(Info,"switchplan",format_args!("inject policy index=46 original={:#x} word={:#x} resealed={:#x}",old,switch_record.words[46],switch_record.words[switchplan::CHECKSUM]));
+    }
+    let switch_blockers=switch_record.validate(switch_evidence).unwrap_or_else(|e|switchplan_error(e));
+    let mut simulated=model.initial;
+    for (i,&a) in model.forward().iter().enumerate(){
+        simulated=model.apply(simulated,a).unwrap_or_else(|e|switchplan_error(e));
+        log(Info,"switchplan",format_args!("forward index={} op={} value={:#x} root={:#x} cr4={:#x}",i,a.label(),a.value,simulated.root,simulated.cr4));
+    }
+    for prefix in 0..=model.forward().len(){
+        let mut state=model.prefix(prefix).unwrap_or_else(|e|switchplan_error(e));
+        let rollback=model.rollback(prefix).unwrap_or_else(|e|switchplan_error(e));
+        log(Info,"switchplan",format_args!("prefix index={} root={:#x} cr4={:#x} rollback_steps={}",prefix,state.root,state.cr4,rollback.actions().len()));
+        for (i,&a) in rollback.actions().iter().enumerate(){
+            state=model.apply(state,a).unwrap_or_else(|e|switchplan_error(e));
+            log(Info,"switchplan",format_args!("rollback prefix={} index={} op={} value={:#x} root={:#x} cr4={:#x}",prefix,i,a.label(),a.value,state.root,state.cr4));
+        }
+        if state!=model.initial{switchplan_error(switchplan::Error::Sequence);}
+        log(Info,"switchplan",format_args!("restored prefix={} root={:#x} cr4={:#x}",prefix,state.root,state.cr4));
+    }
+    if !switch_state.same_controls(transition_state())||final_regs!=continuity_registers()||actual_cpu!=topology_cpu_quiet()||
+        digest_arena(false)!=late_arena||inherited_fingerprint(false)!=late_inherited||stack::check_guard().is_err()||
+        recovery_stack::Storage::verify(recovery_stack_ptr).is_err()||recovery::Slot::verify(recovery_ptr,&recovery_record).is_err(){
+        switchplan_error(switchplan::Error::Changed);
+    }
+    log(Info,"switchplan",format_args!("decision=retain-inherited blockers={:#x} model_allowed={} view_diff={} forward={} prefixes={} digest={:#018x} checksum={:#018x} root={:#x} target={:#x} armed=false executed=false",
+        switch_blockers,model.allowed,switch_view.cr4!=switch_state.cr4,model.forward().len(),model.forward().len()+1,
+        switch_record.words[48],switch_record.words[switchplan::CHECKSUM],switch_state.cr3,candidate_root));
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1949,8 +2078,12 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         recovery_base,late_recovery.words[recovery::CHECKSUM],recovery::MARKER,final_cr3));
     recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
     log(Info,"recovery-stack",format_args!("retained=ok base={:#x} canary=ok usable_zero=true root={:#x} active=false",recovery_guard.base(),final_cr3));
+    if switch_record.validate(switch_evidence)!=Ok(switch_blockers)||
+        !switch_state.same_controls(transition_state()){switchplan_error(switchplan::Error::Changed);}
+    log(Info,"switchplan",format_args!("retained=ok checksum={:#018x} root={:#x} executed=false",
+        switch_record.words[switchplan::CHECKSUM],final_cr3));
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00085_READY\r\n");
+    serial(b"\r\nVEYRA_PART00086_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1969,15 +2102,17 @@ fn alias_error(e:alias::Error)->! {
     stop()
 }
 
-unsafe fn capture_mtrr(width:u8,supported:bool)->Option<mtrr::Snapshot>{
+unsafe fn capture_mtrr(width:u8,supported:bool)->(Option<mtrr::Snapshot>,u64){
     let cpu=core::arch::x86_64::__cpuid(0);
     log(Info,"mtrr",format_args!("support={} physical_bits={} vendor={:08x}{:08x}{:08x} bsp_only=true",
         supported,width,cpu.ebx,cpu.edx,cpu.ecx));
-    if !supported{return None;}
+    let mut digest=pte::Digest::new();
+    if !supported{return (None,digest.value());}
     let snap=mtrr::Snapshot::capture(width,|index|{
         let (lo,hi):(u32,u32);
         asm!("rdmsr",in("ecx")index,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
         let actual=((hi as u64)<<32)|lo as u64;
+        digest.observe(u64::from(index),actual);
         log(Info,"mtrr",format_args!("msr index={:#x} value={:#018x}",index,actual));
         let value=if cfg!(feature="test-mtrr-default")&&index==mtrr::DEFAULT{
             actual|0x100
@@ -1995,7 +2130,27 @@ unsafe fn capture_mtrr(width:u8,supported:bool)->Option<mtrr::Snapshot>{
     for v in snap.variables(){
         log(Info,"mtrr",format_args!("variable start={:#x} end={:#x} type={}",v.start,v.end,v.kind));
     }
-    Some(snap)
+    (Some(snap),digest.value())
+}
+
+unsafe fn switch_msr(index:u32)->u64{
+    let (lo,hi):(u32,u32);
+    asm!("rdmsr",in("ecx")index,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
+    ((hi as u64)<<32)|lo as u64
+}
+unsafe fn switch_mtrr_digest(width:u8,supported:bool)->u64{
+    let mut digest=pte::Digest::new();
+    if supported{
+        mtrr::Snapshot::capture(width,|index|{
+            let v=switch_msr(index);digest.observe(u64::from(index),v);Some(v)
+        }).unwrap_or_else(|_|switchplan_error(switchplan::Error::Changed));
+    }
+    digest.value()
+}
+fn switchplan_error(e:switchplan::Error)->!{
+    log(Error,"switchplan",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR SWITCHPLAN\r\n");
+    stop()
 }
 
 fn ramcache_error(e:ramcache::Error)->! {

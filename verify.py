@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00085_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00085_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00086_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00086_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00085_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00086_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00085_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00086_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+3384
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00085_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00086_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -1346,7 +1346,7 @@ published83=f"[recovery] published base={rb83:#x} generation=1 state=prepared by
 excluded83=f"[recovery] pmm_exclusion=ok frame={rb83:#x} free=rejected counters=unchanged"
 retained83=f"[recovery] retained=ok base={rb83:#x} checksum=0x{rwords83[48]:016x} marker=0x{marker83:016x} after_pmm_heap=true root={cr3:#x} armed=false active=false"
 assert log.count(published83)==log.count(excluded83)==log.count(retained83)==1
-assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00085_READY")
+assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00086_READY")
 assert "[recovery] inject" not in log
 
 
@@ -1377,7 +1377,7 @@ assert words==[0x564c585246524d31,0x1111111111111111,0x2222222222222222,0x333333
 rexclude=f"[recovery-stack] pmm_exclusion=ok frames=16 base={rs_base:#x} free=rejected counters=unchanged"
 rlate=f"[recovery-stack] retained=ok base={rs_base:#x} canary=ok usable_zero=true root={cr3:#x} active=false"
 assert all(log.count(v)==1 for v in (rpolicy,raudit,rexclude,rlate))
-assert log.index("[recovery-stack] inherited")<log.index(rpolicy)<log.index("[protection] plan=ok")<log.index("[recovery-stack] raw")<log.index(raudit)<log.index(expected_cont)<log.index("[recovery-stack] frame")<log.index("[trampoline] range name=code")<log.index(rexclude)<log.index("[heap] capacity=")<log.index(rlate)<log.index("VEYRA_PART00085_READY")
+assert log.index("[recovery-stack] inherited")<log.index(rpolicy)<log.index("[protection] plan=ok")<log.index("[recovery-stack] raw")<log.index(raudit)<log.index(expected_cont)<log.index("[recovery-stack] frame")<log.index("[trampoline] range name=code")<log.index(rexclude)<log.index("[heap] capacity=")<log.index(rlate)<log.index("VEYRA_PART00086_READY")
 assert "[recovery-stack] inject" not in log
 
 # Verify the actual bounded alternate-stack wrapper and leaf from the
@@ -1393,8 +1393,8 @@ assert len(alt_code)==1
 alt_expected=bytes.fromhex("4989e24c89120f20d848894208483b416075409c5848894248a90073060075330f20e0480fbae01772294c3b817001000075204c89c44883ec20e8170000004c89d4488962300f20d848894238b801000000c331c0c348896210488b042448894218488b8180010000488942204889442408488b442408488942400f20d848894228c3")
 # LLVM and GNU can choose equivalent encodings for register copies/XOR.
 allowed={alt_expected}
-for a,b in [("4989e2","4c8bd4"),("4c89c4","498be0"),("4c89d4","498be2"),("31c0","33c0")]:
-    allowed|={c.replace(bytes.fromhex(a),bytes.fromhex(b)) for c in allowed}
+for enc_a,enc_b in [("4989e2","4c8bd4"),("4c89c4","498be0"),("4c89d4","498be2"),("31c0","33c0")]:
+    allowed|={c.replace(bytes.fromhex(enc_a),bytes.fromhex(enc_b)) for c in allowed}
 assert alt_code[0] in allowed and fnv64(alt_code[0])==ahash
 a_rec,a_obs,a_top,a_sum=map(lambda x:int(x,16),unique(r"\[alternate\] pre record=(0x[0-9a-f]+) observation=(0x[0-9a-f]+) top=(0x[0-9a-f]+) checksum=(0x[0-9a-f]+)"))
 assert (a_rec,a_top,a_sum)==(rb83,rs_top,rwords83[48])
@@ -1420,3 +1420,81 @@ for (name,a,z,n,role),want in zip(aranges,wanted_alt):
 aaudit=f"[alternate] audit=ok entry={rs_top-40:#x} return={aret:#x} original_rsp={a_old:#x} restored_rsp={a_old:#x} root={cr3:#x} checksum={rwords83[48]:#018x} guard=ok scrub=ok switched=true candidate_active=false"
 assert log.count(aaudit)==1 and "[alternate] inject" not in log and "[alternate] not_switched" not in log
 assert log.index(published83)<log.index("[alternate] pre")<log.index("[alternate] sample")<log.index("[alternate] returned")<log.index("[alternate] frame")<log.index(aaudit)<log.index("[continuity] recovery")<log.index("[pmm] regions=")
+
+# Independent recovery transaction model: reconstruct the decision from
+# prior evidence and actual late rechecks, then all forward/rollback steps.
+hbase,hframes,hslots=map(lambda x:int(x,0),unique(r"\[switchplan\] inherited baseline=(0x[0-9a-f]+) frames=(\d+) slots=(\d+) ignored_mask=0x60"))
+assert hframes==hf and hslots==hf*512
+rc86=unique(r"\[switchplan\] recheck=ok inherited=(0x[0-9a-f]+) arena=(0x[0-9a-f]+) pat=(0x[0-9a-f]+) mtrr=(0x[0-9a-f]+) code=(0x[0-9a-f]+) live_cpu=(0x[0-9a-f]+) view_cpu=(0x[0-9a-f]+) topology=(0x[0-9a-f]+) mp=(0x[0-9a-f]+) globals=(\d+) guards=ok controls=unchanged active=false")
+hread,arena86,pat86,mtrr86,code86,live86,view86,topo86,mp86,globals86=map(lambda x:int(x,0),rc86)
+assert (hread,arena86,pat86,code86,view86,topo86,mp86,globals86)==(hbase,expected_digest82,int(cache[0][2],16),ahash,b,tblock,mpb,cg)
+assert mtrr86==fnv64(b"".join(struct.pack("<QQ",int(i,16),int(v,16)) for i,v in raw_rows))
+# Repeat the architectural CPU checks against actual CR4, not the test view.
+actual_b=0
+actual_pge=bool(s4&128);actual_pcide=bool(s4&(1<<17));actual_five=bool(s4&(1<<12))
+if s0&0x80000001!=0x80000001 or not s4&32 or se&0x500!=0x500 or d1&0x60!=0x60 or not xe&(1<<29) or scs&3 or td!=(5 if actual_five else 4):actual_b|=1
+if not s0&(1<<16) or not se&(1<<11) or not xe&(1<<20) or s4&((1<<22)|(1<<23)|(1<<24)):actual_b|=2
+if sf&mask or not sf&2:actual_b|=4
+if actual_pcide:actual_b|=8
+if actual_pge and not d1&(1<<13) or actual_pcide and not c1&(1<<17) or actual_five and not c7&(1<<16):actual_b|=16
+if not s3&am or s3&~(am|(0xfff if actual_pcide else 0x18)) or not actual_pcide and s3&0x18 or not tr or tr&~am or tr==s3&am:actual_b|=32
+if ram_block or blocked or s0&((1<<29)|(1<<30)):actual_b|=64
+if cg:actual_b|=128
+assert live86==actual_b
+model_allowed=(blockers82&~0x700)==0 and not actual_b
+sw_blockers=blockers82|(0x1000 if actual_b else 0)|(0x2000 if view!=s4 else 0)
+assert sw_blockers&0x700==0x700
+forward=actions if model_allowed else []
+opnum={"clear-pge":1,"load-cr3":2,"restore-pge":3}
+def model_apply(state,action):
+    root,cr=state;op,val=action
+    assert model_allowed and root in (s3,tr) and cr&~128==view&~128
+    if op=="load-cr3":
+        assert not cr&(128|1<<17) and val in (s3,tr) and val!=root
+        return val,cr
+    if op=="clear-pge":
+        assert cr==view and view&128 and val==view&~128
+        return root,val
+    assert op=="restore-pge" and view&128 and cr==view&~128 and val==view
+    return root,val
+model_trace=[len(forward),s3,view,tr]
+prefix_states=[(s3,view)];forward_rows=[]
+for i,action in enumerate(forward):
+    root,cr=model_apply(prefix_states[-1],action)
+    prefix_states.append((root,cr));op,val=action
+    forward_rows.append((i,op,val,root,cr));model_trace.extend([1,i,opnum[op],val,root,cr])
+assert prefix_states[-1]==((tr,view) if model_allowed else (s3,view))
+prefix_rows=[];rollback_rows=[];restore_rows=[]
+for prefix,(root,cr) in enumerate(prefix_states):
+    rollback=[]
+    if root!=s3:
+        if cr&128:rollback.append(("clear-pge",view&~128));cr&=~128
+        rollback.append(("load-cr3",s3))
+    if cr!=view:rollback.append(("restore-pge",view))
+    state=prefix_states[prefix]
+    prefix_rows.append((prefix,*state,len(rollback)))
+    model_trace.extend([2,prefix,len(rollback),*state])
+    for i,action in enumerate(rollback):
+        state=model_apply(state,action);op,val=action
+        rollback_rows.append((prefix,i,op,val,*state))
+        model_trace.extend([3,prefix,i,opnum[op],val,*state])
+    assert state==(s3,view)
+    restore_rows.append((prefix,*state))
+def parse_rows(pattern):
+    return [tuple(int(v,0) if v[0].isdigit() else v for v in row) for row in re.findall(pattern,log)]
+assert parse_rows(r"\[switchplan\] forward index=(\d+) op=([a-z0-9-]+) value=(0x[0-9a-f]+) root=(0x[0-9a-f]+) cr4=(0x[0-9a-f]+)")==forward_rows
+assert parse_rows(r"\[switchplan\] prefix index=(\d+) root=(0x[0-9a-f]+) cr4=(0x[0-9a-f]+) rollback_steps=(\d+)")==prefix_rows
+assert parse_rows(r"\[switchplan\] rollback prefix=(\d+) index=(\d+) op=([a-z0-9-]+) value=(0x[0-9a-f]+) root=(0x[0-9a-f]+) cr4=(0x[0-9a-f]+)")==rollback_rows
+assert parse_rows(r"\[switchplan\] restored prefix=(\d+) root=(0x[0-9a-f]+) cr4=(0x[0-9a-f]+)")==restore_rows
+model_digest=fnv64(struct.pack("<"+"Q"*len(model_trace),*model_trace))
+sw_words=[int.from_bytes(b"VLXSWP01","little"),1,400]+wanted82[3:9]+[tr,view,actual_b,b,wanted82[19],blockers82,rwords83[48],expected_digest82,hbase,pat86,mtrr86]+[astart,aend,aleaf,aret,ahash]+[rs_base,rs_floor,rs_top,rs_top-40]+[rb83,a_obs]+aw+[aret,rwords83[48],0,0,0]+[sw_blockers,len(forward),model_digest]
+assert len(sw_words)==49
+sw_words.append(fnv64(struct.pack("<49Q",*sw_words)))
+sw_record=re.findall(r"\[switchplan\] record index=(\d+) word=(0x[0-9a-f]+)",log)
+assert [int(i) for i,w in sw_record]==list(range(50))
+assert [int(w,16) for i,w in sw_record]==sw_words
+sw_decision=f"[switchplan] decision=retain-inherited blockers={sw_blockers:#x} model_allowed={tbool(model_allowed)} view_diff={tbool(view!=s4)} forward={len(forward)} prefixes={len(forward)+1} digest={model_digest:#018x} checksum={sw_words[49]:#018x} root={s3:#x} target={tr:#x} armed=false executed=false"
+sw_late=f"[switchplan] retained=ok checksum={sw_words[49]:#018x} root={s3:#x} executed=false"
+assert log.count(sw_decision)==log.count(sw_late)==1
+assert log.index("[switchplan] inherited baseline")<log.index("[fbmap] cache")<log.index(aaudit)<log.index("[switchplan] recheck")<log.index("[switchplan] record index=49")<log.index("[switchplan] restored prefix=0")<log.index(sw_decision)<log.index("[pmm] regions=")<log.index(sw_late)<log.index("VEYRA_PART00086_READY")
+assert "[switchplan] inject" not in log

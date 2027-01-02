@@ -80,3 +80,7 @@ test-recovery-stack-canary = []
 test-recovery-geometry = []
 test-alternate-top = []
 test-alternate-observation = []
+
+test-switchplan-stale = []
+test-switchplan-policy = []
+test-switchplan-inherited = []
