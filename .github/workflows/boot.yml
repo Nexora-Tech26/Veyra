@@ -15,6 +15,7 @@ jobs:
       - run: rustc --edition 2021 --test src/acpi.rs -o /tmp/acpi-tests && /tmp/acpi-tests
       - run: rustc --edition 2021 --test src/init.rs -o /tmp/init-tests && /tmp/init-tests
       - run: rustc --edition 2021 --test src/heap.rs -o /tmp/heap-tests && /tmp/heap-tests
+      - run: rustc --edition 2021 --test src/activation.rs -o /tmp/activation-tests && /tmp/activation-tests
       - run: rustc --edition 2021 --test src/smp.rs -o /tmp/smp-tests && /tmp/smp-tests
       - run: rustc --edition 2021 --test src/trampoline.rs -o /tmp/trampoline-tests && /tmp/trampoline-tests
       - run: rustc --edition 2021 --test src/guard.rs -o /tmp/guard-tests && /tmp/guard-tests
@@ -107,15 +108,18 @@ jobs:
       - run: ./boot.sh --test-mp-unavailable
       - run: ./boot.sh --test-mp-id
       - run: ./boot.sh --test-mp-wire
+      - run: ./boot.sh --test-activation-checksum
+      - run: ./boot.sh --test-activation-stale
+      - run: ./boot.sh --test-activation-arena
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00081-AMD64
+          name: Veyra-Part00082-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00081-AMD64.iso
+            out/Veyra-Part00082-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -181,6 +185,9 @@ jobs:
             out/mp-unavailable.log
             out/mp-id.log
             out/mp-wire-rejected.log
+            out/activation-checksum-rejected.log
+            out/activation-stale-rejected.log
+            out/activation-arena-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*

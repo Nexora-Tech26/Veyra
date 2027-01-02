@@ -21,6 +21,7 @@ mod continuity;
 mod guard;
 mod trampoline;
 mod smp;
+mod activation;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -912,6 +913,8 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"audit",format_args!("census=ok root={:#x} levels={} tables={} links={} leaves={} unused={} zero_slots={} rx={} ro={} rw={} absent={} present_digest={:#018x} arena_digest={:#018x} exact=true raw=true cr3_before={:#x} cr3_after={:#x} active=false",
         candidate_root,depth,audited.frames,audited.links,audited.leaves,audited.unused,audited.zero_slots,
         audited.rx,audited.ro,audited.rw,audited.absent,audited.present_digest,audited.arena_digest,cr3,cr3_after_audit));
+    let mut activation_audits=activation::PAGING;
+    let mut audited_digest=audited.arena_digest;
     // Prepare device mapping prerequisites before extending the detached tables.
     // The dependency on the inherited framebuffer mapping remains explicit.
     let pat_supported=features.edx&(1<<16)!=0&&features.edx&(1<<5)!=0;
@@ -1075,6 +1078,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             let after:u64;
             asm!("mov {}, cr3", out(reg) after,options(nomem,nostack,preserves_flags));
             if after!=cr3{audit_error(audit::Error::ActiveRootChanged);}
+            audited_digest=final_audit.arena_digest;
             log(Info,"device-tree",format_args!("audit=ok root={:#x} tables={} links={} leaves={} rx={} ro={} rw={} device_pages={} absent={} zero_slots={} present_digest={:#018x} device_digest={:#018x} arena_digest={:#018x} cr3_before={:#x} cr3_after={:#x} exact=true active=false",
                 candidate_root,final_audit.frames,final_audit.links,final_audit.leaves,final_audit.rx,final_audit.ro,final_audit.rw,final_audit.devices,final_audit.absent,final_audit.zero_slots,
                 final_audit.present_digest,final_audit.device_digest,final_audit.arena_digest,cr3,after));
@@ -1317,6 +1321,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     stack::check_guard().unwrap_or_else(|_|guard_error(guard::Error::Inherited));
     log(Info,"guard",format_args!("audit=ok absent=1 usable={} raw=true canary=ok cr3_before={:#x} cr3_after={:#x} active=false",
         checked_guard_pages,cr3,guard_cr3));
+    activation_audits|=activation::GUARD;
     // Audit execution continuity using live descriptor registers and the
     // detached root. Do not execute the proposed transition or touch CR3.
     let (live_ip,live_sp):(u64,u64);
@@ -1405,6 +1410,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if post_regs!=live_regs||!actual.same_controls(post_state){continuity_error(continuity::Error::Changed);}
     log(Info,"continuity",format_args!("audit=ok ranges={} page_claims={} gates=256 gate_page_claims={} guard_mapped=false guard_canary=ok inherited_root={:#x} detached_root={:#x} cpu_blockers={:#x} recovery=planned-only activation_blocked=true active=false",
         count,claims,gate_pages,cr3,candidate_root,plan.blockers));
+    activation_audits|=activation::CONTINUITY;
     // Recovery metadata lives in the current audited BSP stack frame. It
     // remains valid through this dry-run only (not a durable rollback slot).
     let (start,end)=trampoline::code();
@@ -1449,6 +1455,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         stack::check_guard().is_err(){trampoline_error(trampoline::Error::Changed);}
     log(Info,"trampoline",format_args!("audit=ok result={} cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} frame_rsp={:#x} return={:#x} record_unchanged=true guard=ok active=false",
         result,final_state.cr0,final_state.cr3,final_state.cr4,final_state.efer,final_state.flags,final_state.cs,entry_sp,return_ip));
+    activation_audits|=activation::TRAMPOLINE;
     // Pure policy gate based on the real BSP and all reported CPU records.
     // Even a passing single-CPU candidate is not an AP-quiescence proof.
     let actual_cpu=topology_cpu();
@@ -1474,6 +1481,54 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"mp",format_args!("gate blockers={:#x} matched={} madt_records={} firmware_eligible={} topology_blockers={:#x} combined_single_cpu_eligible={} ap_quiescence=unverified activation_blocked=true active=false",
         mp_gate.blockers,mp_gate.matched,mp_gate.madt_count,mp_gate.blockers==0,topology_gate.blockers,
         mp_gate.blockers==0&&topology_gate.blockers==0));
+    // Bind the combined decision to the complete last audited inactive
+    // arena and observed controls. Keep the existing root on every path.
+    let digest_arena=|alternate:bool|{
+        let mut d=pte::Digest::new();
+        for f in 0..arena::CAPACITY{for slot in 0..arena::WORDS{
+            let address=arena_span.base()+f as u64*arena::PAGE+slot as u64*8;
+            let mut word=fresh.backing().read_word(f,slot);
+            if alternate&&cfg!(feature="test-activation-arena")&&f==arena::CAPACITY-1&&slot==arena::WORDS-1{
+                let old=word;word^=1;
+                log(Info,"activation",format_args!("inject arena address={:#x} original={:#x} word={:#x}",address,old,word));
+            }
+            d.observe(address,word);
+        }}
+        d.value()
+    };
+    let before_digest=digest_arena(false);
+    if before_digest!=audited_digest{activation_error(activation::Error::ArenaChanged);}
+    let decision_state=transition_state();
+    if !final_state.same_controls(decision_state)||final_regs!=continuity_registers()||actual_cpu!=topology_cpu_quiet(){
+        activation_error(activation::Error::ControlsChanged);
+    }
+    let evidence=activation::Evidence{
+        controls:[decision_state.cr0,decision_state.cr3,decision_state.cr4,decision_state.efer,
+            decision_state.flags&transition::CONTROL_FLAGS,u64::from(decision_state.cs)|(u64::from(format.bits())<<16)|(u64::from(depth)<<24)],
+        target:candidate_root,arena_digest:before_digest,trampoline_receipt:record.words[15],mp_receipt,
+        cpu:plan.blockers,topology:topology_gate.blockers,mp:mp_gate.blockers,
+        ram_blocked,framebuffer_blocked:fb_blocked,audits:activation_audits,
+    };
+    let mut decision=activation::Record::new(evidence).unwrap_or_else(|e|activation_error(e));
+    log(Info,"activation",format_args!("pre audited_digest={:#018x} read_digest={:#018x} words={} bytes={} lifetime=stack-preflight",audited_digest,before_digest,activation::WORDS,activation::BYTES));
+    for (i,w) in decision.words.iter().enumerate(){log(Info,"activation",format_args!("record index={} word={:#018x}",i,w));}
+    if cfg!(feature="test-activation-checksum"){
+        let old=decision.words[19];decision.words[19]^=1;
+        log(Info,"activation",format_args!("inject checksum index=19 original={:#x} word={:#x}",old,decision.words[19]));
+    }
+    if cfg!(feature="test-activation-stale"){
+        let old=decision.words[10];decision.words[10]^=1;
+        decision.words[19]=activation::checksum(&decision.words[..19]);
+        log(Info,"activation",format_args!("inject stale index=10 original={:#x} word={:#x} resealed={:#x}",old,decision.words[10],decision.words[19]));
+    }
+    let decision_blockers=decision.validate(evidence).unwrap_or_else(|e|activation_error(e));
+    let after_digest=digest_arena(true);
+    if after_digest!=before_digest{activation_error(activation::Error::ArenaChanged);}
+    if !decision_state.same_controls(transition_state())||final_regs!=continuity_registers()||
+        actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err(){activation_error(activation::Error::ControlsChanged);}
+    log(Info,"activation",format_args!("decision=retain-inherited blockers={:#x} cpu={:#x} topology={:#x} mp={:#x} ram_blocked={} framebuffer_blocked={} audits={:#x} deferred={:#x} root={:#x} target={:#x} arena_digest={:#018x} checksum={:#018x} readback=ok active=false",
+        decision_blockers,evidence.cpu,evidence.topology,evidence.mp,evidence.ram_blocked,evidence.framebuffer_blocked,evidence.audits,
+        activation::DEFERRED,decision_state.cr3,candidate_root,after_digest,decision.words[19]));
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1692,7 +1747,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00081_READY\r\n");
+    serial(b"\r\nVEYRA_PART00082_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1967,6 +2022,12 @@ fn continuity_error(e:continuity::Error)->! {
 fn guard_error(e:guard::Error)->! {
     log(Error,"guard",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR STACK_GUARD_PLAN\r\n");
+    stop()
+}
+
+fn activation_error(e:activation::Error)->! {
+    log(Error,"activation",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR ACTIVATION_DECISION\r\n");
     stop()
 }
 
