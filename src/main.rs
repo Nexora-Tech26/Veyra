@@ -39,6 +39,9 @@ mod screen;
 static mut DISPLAY: Option<screen::Screen> = None;
 use core::{arch::asm, panic::PanicInfo};
 
+// Architectural MSR index; independent of the Veyra release number.
+const IA32_EFER_MSR: u32 = 0xc000_0080;
+
 unsafe fn out(port: u16, value: u8) {
     asm!("out dx, al", in("dx") port, in("al") value);
 }
@@ -278,7 +281,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
     let (lo, hi): (u32, u32);
-    asm!("rdmsr", in("ecx") 0xc0000081u32, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
+    asm!("rdmsr", in("ecx") IA32_EFER_MSR, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
     let efer = ((hi as u64) << 32) | lo as u64;
     log(Info, "cpu", format_args!("CR0={:#x} CR3={:#x} CR4={:#x} EFER={:#x}", cr0, cr3, cr4, efer));
     log(Info, "cpu", format_args!("PE={} PG={} PAE={} LMA={} NXE={} LA57={}", cr0 & 1 != 0, cr0 & (1<<31) != 0, cr4 & (1<<5) != 0, efer & (1<<10) != 0, efer & (1<<11) != 0, cr4 & (1<<12) != 0));
@@ -1931,7 +1934,7 @@ unsafe fn transition_state()->transition::State{
     asm!("mov {}, cr0",out(reg) cr0,options(nomem,nostack,preserves_flags));
     asm!("mov {}, cr3",out(reg) cr3,options(nomem,nostack,preserves_flags));
     asm!("mov {}, cr4",out(reg) cr4,options(nomem,nostack,preserves_flags));
-    asm!("rdmsr",in("ecx") 0xc0000081u32,out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
+    asm!("rdmsr",in("ecx") IA32_EFER_MSR,out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
     asm!("pushfq","pop {}",out(reg) flags,options(preserves_flags));
     asm!("mov {0:x}, cs",out(reg) cs,options(nomem,nostack,preserves_flags));
     transition::State{cr0,cr3,cr4,efer:(hi as u64)<<32|lo as u64,flags,cs}
