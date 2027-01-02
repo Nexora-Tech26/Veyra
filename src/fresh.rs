@@ -165,7 +165,7 @@ impl<'a> Builder<'a> {
         if word==0{return Ok(None);}
         self.format.decode_leaf(word).map(Some).map_err(|_|Error::InvalidLeaf{frame,slot})
     }
-    #[cfg(feature="test-guard-neighbor")]
+    #[cfg(any(feature="test-guard-neighbor",feature="test-recovery-stack-top"))]
     pub fn inject_guard_remove(&mut self,va:u64)->Result<u64,Error>{
         let (f,slot)=self.leaf_slot(va)?.ok_or(Error::Readback(va))?;
         let word=self.arena.read_word(f,slot);

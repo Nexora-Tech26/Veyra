@@ -23,6 +23,7 @@ mod trampoline;
 mod smp;
 mod activation;
 mod recovery;
+mod recovery_stack;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -33,6 +34,7 @@ mod heap;
 struct HeapStorage([u8; 65536]);
 static mut EARLY_HEAP: HeapStorage = HeapStorage([0; 65536]);
 static mut PAGE_TABLE_ARENA: arena::Arena = arena::Arena::new();
+static mut RECOVERY_STACK: recovery_stack::Storage = recovery_stack::Storage::new();
 static mut RECOVERY_SLOT: recovery::Slot = recovery::Slot::new();
 mod paging;
 mod fault;
@@ -175,6 +177,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         emergency,idt,gdt,tss,
         Spec::new(Kind::PageTables,core::ptr::addr_of!(PAGE_TABLE_ARENA) as u64,arena::BYTES),
         Spec::new(Kind::Recovery,core::ptr::addr_of!(RECOVERY_SLOT) as u64,recovery::PAGE),
+        Spec::new(Kind::RecoveryStack,core::ptr::addr_of!(RECOVERY_STACK) as u64,recovery_stack::BYTES),
     ];
     // Negative image changes registry metadata only, never actual pointers.
     if cfg!(feature="test-resource-overlap") { specs[3].base=specs[2].base; }
@@ -703,9 +706,16 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     let guard=guard::Guard::new(bounds.base,bounds.top,extent.base(),extent.page_end()).unwrap_or_else(|e|guard_error(e));
     let stack_resource=layout.ranges().iter().find(|r|r.kind==Kind::Stack).unwrap();
     guard.ownership((stack_resource.start,stack_resource.end),
-        info.check_retained_range(guard.base(),stack::GUARD_BYTES).is_ok(),reservations.contains_page(guard.base()),
+        info.check_retained_range(guard.base(),stack::BYTES).is_ok(),(guard.base()..guard.top()).step_by(4096).all(|p|reservations.contains_page(p)),
         layout.ranges().iter().filter(|r|r.kind!=Kind::Stack).map(|r|(r.start,r.end)),
         memory.plan.regions().iter().map(|r|(r.start,r.end))).unwrap_or_else(|e|guard_error(e));
+    let recovery_stack_ptr=core::ptr::addr_of_mut!(RECOVERY_STACK);
+    let rs=layout.ranges().iter().find(|r|r.kind==Kind::RecoveryStack).unwrap();
+    let recovery_guard=guard::Guard::recovery(rs.start,rs.end,extent.base(),extent.page_end()).unwrap_or_else(|_|recovery_stack_error(recovery_stack::Error::Geometry));
+    recovery_guard.ownership((rs.start,rs.end),
+        info.check_retained_range(rs.start,rs.bytes()).is_ok(),(rs.start..rs.end).step_by(4096).all(|p|reservations.contains_page(p)),
+        layout.ranges().iter().filter(|r|r.kind!=Kind::RecoveryStack).map(|r|(r.start,r.end)),
+        memory.plan.regions().iter().map(|r|(r.start,r.end))).unwrap_or_else(|_|recovery_stack_error(recovery_stack::Error::Ownership));
     let pe_target=|va:u64|{
         let rva=u32::try_from(va.checked_sub(header)?).ok()?;
         if rva>=sections.image_bytes {return None;}
@@ -729,8 +739,20 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     stack::check_guard().unwrap_or_else(|_|guard_error(guard::Error::Inherited));
     log(Info,"guard",format_args!("policy base={:#x} end={:#x} stack_top={:#x} usable_pages={} old_pa={:#x} old_leaf_size={} pe=rw target=none retained=true reserved=true pmm_excluded=true exclusive=true canary=ok active=false",
         guard.base(),guard.end(),guard.top(),guard.usable_pages(),inherited_guard.physical,inherited_guard.size));
+    for va in (rs.start..rs.end).step_by(4096){
+        let old=paging::translate_flags(cr3,five,va,read_entry).unwrap_or_else(||recovery_stack_error(recovery_stack::Error::Mapping));
+        let access=paging::audit_permissions(va,va+4096,controls,
+            |v|paging::translate_flags(cr3,five,v,read_entry),|_|paging::Required{execute:false,write:true})
+            .unwrap_or_else(|_|recovery_stack_error(recovery_stack::Error::Mapping));
+        if pe_target(va)!=Some(protect::Policy::ReadWrite)||old.physical!=va||
+            access.supervisor_read!=1||access.supervisor_write!=1{recovery_stack_error(recovery_stack::Error::Mapping);}
+        log(Info,"recovery-stack",format_args!("inherited va={:#x} pa={:#x} leaf={} rw=true",va,old.physical,old.size));
+    }
+    recovery_stack::Storage::initialize(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
+    log(Info,"recovery-stack",format_args!("policy base={:#x} floor={:#x} top={:#x} usable=15 retained=true reserved=true exclusive=true canary=ok active=false",
+        recovery_guard.base(),recovery_guard.end(),recovery_guard.top()));
     let target=|va:u64|{
-        if guard.contains(va){Some(protect::Policy::Unmapped)}else{pe_target(va)}
+        if guard.contains(va)||recovery_guard.contains(va){Some(protect::Policy::Unmapped)}else{pe_target(va)}
     };
     #[allow(unused_mut)]
     let mut protection=protect::Plan::build(header,extent.page_end(),target)
@@ -747,6 +769,9 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         if r.kind==Kind::Stack{
             protection.require(guard.base(),stack::GUARD_BYTES,protect::Policy::Unmapped).unwrap_or_else(|e|protection_error(e));
             protection.require(guard.end(),r.end-guard.end(),protect::Policy::ReadWrite).unwrap_or_else(|e|protection_error(e));
+        }else if r.kind==Kind::RecoveryStack{
+            protection.require(recovery_guard.base(),4096,protect::Policy::Unmapped).unwrap_or_else(|e|protection_error(e));
+            protection.require(recovery_guard.end(),r.end-recovery_guard.end(),protect::Policy::ReadWrite).unwrap_or_else(|e|protection_error(e));
         }else{
             protection.require(r.start,r.bytes(),protect::Policy::ReadWrite).unwrap_or_else(|e|protection_error(e));
         }
@@ -1324,6 +1349,25 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     stack::check_guard().unwrap_or_else(|_|guard_error(guard::Error::Inherited));
     log(Info,"guard",format_args!("audit=ok absent=1 usable={} raw=true canary=ok cr3_before={:#x} cr3_after={:#x} active=false",
         checked_guard_pages,cr3,guard_cr3));
+    #[cfg(feature="test-recovery-stack-guard")]
+    {
+        fresh.map_identity(recovery_guard.base(),protect::Policy::ReadWrite.leaf_permissions()).unwrap_or_else(|e|fresh_error(e));
+        let leaf=fresh.lookup(recovery_guard.base()).unwrap().unwrap();
+        log(Info,"recovery-stack",format_args!("inject mapping va={:#x} original=0x0 word={:#x}",recovery_guard.base(),leaf.physical|leaf.permissions));
+    }
+    #[cfg(feature="test-recovery-stack-top")]
+    {
+        let va=recovery_guard.top()-4096;
+        let old=fresh.inject_guard_remove(va).unwrap_or_else(|e|fresh_error(e));
+        log(Info,"recovery-stack",format_args!("inject mapping va={:#x} original={:#x} word=0x0",va,old));
+    }
+    let rs_pages=guard_walk.verify(recovery_guard,|frame,slot|Some(fresh.backing().read_word(frame,slot)),
+        |va,p|log(Info,"recovery-stack",format_args!("raw va={:#x} level={} slot={:#x} word={:#018x}",va,p.level,p.slot,p.word)))
+        .unwrap_or_else(|e|recovery_stack_error(match e{guard::Error::GuardWord(v)=>recovery_stack::Error::GuardMapping(v),
+            guard::Error::Usable(v)=>recovery_stack::Error::UsableMapping(v),_=>recovery_stack::Error::Mapping}));
+    recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
+    if !actual.same_controls(transition_state()){recovery_stack_error(recovery_stack::Error::Changed);}
+    log(Info,"recovery-stack",format_args!("audit=ok absent=1 usable={} raw=true canary=ok active=false",rs_pages));
     activation_audits|=activation::GUARD;
     // Audit execution continuity using live descriptor registers and the
     // detached root. Do not execute the proposed transition or touch CR3.
@@ -1367,6 +1411,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     };
     for r in layout.ranges(){
         if r.kind==Kind::Stack{check("stack",guard.end(),r.end-guard.end(),continuity::Role::Rw);}
+        else if r.kind==Kind::RecoveryStack{check("recovery_stack",recovery_guard.end(),r.end-recovery_guard.end(),continuity::Role::Rw);}
         else{check(r.kind.label(),r.start,r.bytes(),continuity::Role::Rw);}
     }
     check("rip",live_ip,15,continuity::Role::Rx);
@@ -1413,6 +1458,26 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if post_regs!=live_regs||!actual.same_controls(post_state){continuity_error(continuity::Error::Changed);}
     log(Info,"continuity",format_args!("audit=ok ranges={} page_claims={} gates=256 gate_page_claims={} guard_mapped=false guard_canary=ok inherited_root={:#x} detached_root={:#x} cpu_blockers={:#x} recovery=planned-only activation_blocked=true active=false",
         count,claims,gate_pages,cr3,candidate_root,plan.blockers));
+    let rs_before=stack::rsp();
+    let geometry=recovery_stack::Geometry::new(recovery_guard.base(),recovery_guard.top(),rs_before).unwrap_or_else(|e|recovery_stack_error(e));
+    bounds.check_live(rs_before).unwrap_or_else(|_|recovery_stack_error(recovery_stack::Error::Geometry));
+    continuity::range(geometry.entry,recovery_stack::FRAME_BYTES,continuity::Role::Rw,lookup)
+        .unwrap_or_else(|_|recovery_stack_error(recovery_stack::Error::Mapping));
+    let frame_words=recovery_stack::Storage::probe(recovery_stack_ptr,geometry).unwrap_or_else(|e|recovery_stack_error(e));
+    let rs_after=stack::rsp();
+    if rs_before!=rs_after||!actual.same_controls(transition_state()){recovery_stack_error(recovery_stack::Error::Changed);}
+    log(Info,"recovery-stack",format_args!("frame base={:#x} floor={:#x} top={:#x} entry={:#x} bytes=40 headroom={} bsp_before={:#x} bsp_after={:#x} words={:#018x},{:#018x},{:#018x},{:#018x},{:#018x} scrub=ok switched=false",
+        geometry.base,geometry.floor,geometry.top,geometry.entry,geometry.entry-geometry.floor,rs_before,rs_after,
+        frame_words[0],frame_words[1],frame_words[2],frame_words[3],frame_words[4]));
+    #[cfg(feature="test-recovery-stack-canary")]
+    {
+        let index=recovery_stack::GUARD_WORDS-1;
+        let p=recovery_stack_ptr.cast::<u64>().add(index);
+        let old=p.read_volatile();
+        p.write_volatile(old^1);
+        log(Info,"recovery-stack",format_args!("inject canary index={} original={:#x} word={:#x}",index,old,p.read_volatile()));
+    }
+    recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
     activation_audits|=activation::CONTINUITY;
     // Recovery metadata lives in the current audited BSP stack frame. It
     // remains valid through this dry-run only (not a durable rollback slot).
@@ -1622,6 +1687,12 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if a==guard.base()||b==guard.base()||frames.free_page(guard.base())!=Err(boot::FreeError::Invalid)||
         guard_snapshot!=(frames.allocations,frames.releases,frames.remaining){guard_error(guard::Error::Ownership);}
     log(Info,"guard",format_args!("pmm_exclusion=ok frame={:#x} free=rejected counters=unchanged",guard.base()));
+    let rs_snapshot=(frames.allocations,frames.releases,frames.remaining);
+    for va in (recovery_guard.base()..recovery_guard.top()).step_by(4096){
+        if a==va||b==va||frames.free_page(va)!=Err(boot::FreeError::Invalid){recovery_stack_error(recovery_stack::Error::Ownership);}
+    }
+    if rs_snapshot!=(frames.allocations,frames.releases,frames.remaining){recovery_stack_error(recovery_stack::Error::Ownership);}
+    log(Info,"recovery-stack",format_args!("pmm_exclusion=ok frames=16 base={:#x} free=rejected counters=unchanged",recovery_guard.base()));
     let recovery_snapshot=(frames.allocations,frames.releases,frames.remaining);
     if a==recovery_base||b==recovery_base||frames.free_page(recovery_base)!=Err(boot::FreeError::Invalid)||
         recovery_snapshot!=(frames.allocations,frames.releases,frames.remaining){recovery_error(recovery::Error::Ownership);}
@@ -1803,8 +1874,10 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if final_cr3!=cr3{recovery_error(recovery::Error::Controls);}
     log(Info,"recovery",format_args!("retained=ok base={:#x} checksum={:#018x} marker={:#018x} after_pmm_heap=true root={:#x} armed=false active=false",
         recovery_base,late_recovery.words[44],recovery::MARKER,final_cr3));
+    recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
+    log(Info,"recovery-stack",format_args!("retained=ok base={:#x} canary=ok usable_zero=true root={:#x} active=false",recovery_guard.base(),final_cr3));
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00083_READY\r\n");
+    serial(b"\r\nVEYRA_PART00084_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -2079,6 +2152,12 @@ fn continuity_error(e:continuity::Error)->! {
 fn guard_error(e:guard::Error)->! {
     log(Error,"guard",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR STACK_GUARD_PLAN\r\n");
+    stop()
+}
+
+fn recovery_stack_error(e:recovery_stack::Error)->! {
+    log(Error,"recovery-stack",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR RECOVERY_STACK\r\n");
     stop()
 }
 

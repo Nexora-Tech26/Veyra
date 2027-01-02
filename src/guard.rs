@@ -12,7 +12,13 @@ pub enum Error {Geometry,Ownership,Overlap(u64),Free(u64),Policy,Inherited,Root,
 pub struct Guard{base:u64,top:u64}
 impl Guard{
     pub fn new(base:u64,top:u64,image_start:u64,image_end:u64)->Result<Self,Error>{
-        if base==0||base%PAGE!=0||top.checked_sub(base)!=Some(STACK_BYTES)||
+        Self::with_size(base,top,image_start,image_end,STACK_BYTES)
+    }
+    pub fn recovery(base:u64,top:u64,image_start:u64,image_end:u64)->Result<Self,Error>{
+        Self::with_size(base,top,image_start,image_end,64*1024)
+    }
+    fn with_size(base:u64,top:u64,image_start:u64,image_end:u64,bytes:u64)->Result<Self,Error>{
+        if base==0||base%PAGE!=0||top.checked_sub(base)!=Some(bytes)||
             image_start==0||image_start%PAGE!=0||image_end%PAGE!=0||
             base<image_start||top>image_end{return Err(Error::Geometry);}
         Ok(Self{base,top})
@@ -27,11 +33,11 @@ impl Guard{
         if stack!=(self.base,self.top)||!retained||!reserved{return Err(Error::Ownership);}
         for (a,b) in others{
             if a>=b{return Err(Error::Ownership);}
-            if a<self.end()&&self.base<b{return Err(Error::Overlap(a.max(self.base)));}
+            if a<self.top()&&self.base<b{return Err(Error::Overlap(a.max(self.base)));}
         }
         for (a,b) in free{
             if a>=b||a%PAGE!=0||b%PAGE!=0{return Err(Error::Ownership);}
-            if a<self.end()&&self.base<b{return Err(Error::Free(a.max(self.base)));}
+            if a<self.top()&&self.base<b{return Err(Error::Free(a.max(self.base)));}
         }
         Ok(())
     }
@@ -91,6 +97,12 @@ mod tests{
         assert_eq!(g.ownership((g.base(),g.top()),true,false,[],[]),Err(Error::Ownership));
         assert_eq!(g.ownership((g.base(),g.top()),true,true,[(g.base()+1,g.end())],[]),Err(Error::Overlap(g.base()+1)));
         assert_eq!(g.ownership((g.base(),g.top()),true,true,[],[(g.base(),g.end())]),Err(Error::Free(g.base())));}
+    #[test]fn recovery_geometry_and_whole_ownership(){
+        let r=Guard::recovery(0x200000,0x210000,0x100000,0x300000).unwrap();
+        assert_eq!(r.usable_pages(),15);
+        assert_eq!(r.ownership((r.base(),r.top()),true,true,[],[(0x20f000,0x210000)]),Err(Error::Free(0x20f000)));
+        assert_eq!(walk().verify(r,good,|_,_|{}),Ok(15));
+    }
     #[test]fn raw_guard_and_all_usable_pages(){let mut n=0;assert_eq!(walk().verify(g(),good,|va,p|{if n==0{assert_eq!(p,Probe{level:1,slot:0x103000,word:0});}else{assert_eq!(p.word,va|RW_NX);}n+=1;}),Ok(63));assert_eq!(n,64);}
     #[test]fn rejects_guard_mapping_or_nonzero_absent(){for w in [0x200000|RW_NX,2]{assert_eq!(walk().verify(g(),|f,i|if(f,i)==(3,0){Some(w)}else{good(f,i)},|_,_|{}),Err(Error::GuardWord(0x200000)));}}
     #[test]fn rejects_first_or_last_usable_page(){for index in [1,63]{for w in [0,0x250000|RW_NX,0x200000+index as u64*PAGE|3]{assert_eq!(walk().verify(g(),|f,i|if(f,i)==(3,index){Some(w)}else{good(f,i)},|_,_|{}),Err(Error::Usable(0x200000+index as u64*PAGE)));}}}
