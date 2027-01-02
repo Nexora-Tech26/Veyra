@@ -26,6 +26,7 @@ mod recovery;
 mod recovery_stack;
 mod alternate;
 mod switchplan;
+mod switch_executor;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -1843,6 +1844,58 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"switchplan",format_args!("decision=retain-inherited blockers={:#x} model_allowed={} view_diff={} forward={} prefixes={} digest={:#018x} checksum={:#018x} root={:#x} target={:#x} armed=false executed=false",
         switch_blockers,model.allowed,switch_view.cr4!=switch_state.cr4,model.forward().len(),model.forward().len()+1,
         switch_record.words[48],switch_record.words[switchplan::CHECKSUM],switch_state.cr3,candidate_root));
+    // Part 87: audit the actual linked executor, NOT an invocation.
+    // The exported address is a static byte symbol, and the first actual
+    // instruction jumps directly to the reject return. No body entry exists
+    // in the Rust call graph, and all prior recovery blockers are retained.
+    let mut exec_code=switch_executor::linked();
+    if cfg!(feature="test-executor-layout"){
+        let old=exec_code.0[3];exec_code.0[3]+=1;
+        log(Info,"executor",format_args!("inject layout index=3 original={:#x} word={:#x}",old,exec_code.0[3]));
+    }
+    exec_code.check().unwrap_or_else(|e|executor_error(e));
+    let exec_hash=exec_code.audit(|a,n|{
+        let pages=continuity::range(a,n,continuity::Role::Rx,|va|{
+            let p=lookup(va)?;
+            if cfg!(feature="test-executor-map")&&va==a&!4095{
+                log(Info,"executor",format_args!("inject mapping page={:#x} original={:#x} word={:#x}",va,p.target_flags,p.target_flags|1<<63));
+                return Some(continuity::Page{target_flags:p.target_flags|1<<63,..p});
+            }
+            Some(p)
+        });
+        if let Ok(pages)=pages{
+            log(Info,"executor",format_args!("range name=code start={:#x} end={:#x} pages={} role=rx old=ok target=ok",a,a+n,pages));
+            true
+        }else{false}
+    },|a|{
+        let b=core::ptr::read_volatile(a as *const u8);
+        if cfg!(feature="test-executor-byte")&&a==exec_code.0[4]{
+            log(Info,"executor",format_args!("inject byte offset={} original={:#x} word={:#x}",a-exec_code.0[0],b,b^1));
+            b^1
+        }else{b}
+    }).unwrap_or_else(|e|executor_error(e));
+    let [ex_start,ex_body,ex_load,ex_sample,ex_restore,ex_restored,ex_reject,ex_trap,ex_end]=exec_code.0;
+    log(Info,"executor",format_args!("code start={:#x} body={:#x} load={:#x} sample={:#x} restore={:#x} restored={:#x} reject={:#x} trap={:#x} end={:#x} bytes={} hash={:#018x} abi=win64",
+        ex_start,ex_body,ex_load,ex_sample,ex_restore,ex_restored,ex_reject,ex_trap,ex_end,switch_executor::BYTES,exec_hash));
+    // Prospective alternate-stack call frame includes the pre-switch
+    // PUSHFQ word and Win64 return/home space. No live frame is fabricated.
+    for (name,start,end) in [
+        ("frame",geometry.entry-8,geometry.top),
+        ("stack",geometry.floor,geometry.top),
+        ("record",recovery_base,recovery_base+recovery::PAGE)]{
+        let pages=continuity::range(start,end-start,continuity::Role::Rw,lookup)
+            .unwrap_or_else(|_|executor_error(switch_executor::Error::Mapping));
+        log(Info,"executor",format_args!("range name={} start={:#x} end={:#x} pages={} role=rw old=ok target=ok",name,start,end,pages));
+    }
+    let exec_policy=switch_executor::Policy{blockers:switch_blockers,root:switch_state.cr3,target:candidate_root,
+        cr4:switch_state.cr4,view:switch_view.cr4,flags:switch_state.flags,steps:model.forward().len() as u64,width:format.bits()};
+    let exec_gate=exec_policy.gate().unwrap_or_else(|e|executor_error(e));
+    if exec_gate&switch_executor::LOCKED==0||!switch_state.same_controls(transition_state())||final_regs!=continuity_registers()||
+        actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err()||recovery_stack::Storage::verify(recovery_stack_ptr).is_err(){
+        executor_error(switch_executor::Error::Changed);
+    }
+    log(Info,"executor",format_args!("audit=ok plan={:#018x} gate={:#x} compatible={} entry=reject body=unreachable cr3_writes=2 called=false executed=false root={:#x} target={:#x}",
+        switch_record.words[switchplan::CHECKSUM],exec_gate,exec_gate&switch_executor::UNSUPPORTED==0,switch_state.cr3,candidate_root));
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -2082,8 +2135,20 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         !switch_state.same_controls(transition_state()){switchplan_error(switchplan::Error::Changed);}
     log(Info,"switchplan",format_args!("retained=ok checksum={:#018x} root={:#x} executed=false",
         switch_record.words[switchplan::CHECKSUM],final_cr3));
+    // Repeat exact linked-byte comparison and policy after PMM/heap tests.
+    // The preflight mapping evidence is retained; no candidate execution.
+    if exec_code.audit(|a,n|{
+        let lo=a&!4095;let hi=(a+n+4095)&!4095;
+        (lo..hi).step_by(4096).all(|va|paging::translate_flags(cr3,five,va,|addr|{
+            if !hierarchy.contains(addr&!4095){return None;}read_entry(addr)
+        }).is_some_and(|p|p.physical==va&&!p.nx&&(!p.user||!controls.smep)&&(!p.user||!controls.smap||controls.ac)))
+    },|a|core::ptr::read_volatile(a as *const u8))!=Ok(exec_hash)||
+        exec_policy.gate()!=Ok(exec_gate)||final_cr3!=exec_policy.root{
+        executor_error(switch_executor::Error::Changed);
+    }
+    log(Info,"executor",format_args!("retained=ok hash={:#018x} gate={:#x} root={:#x} called=false executed=false",exec_hash,exec_gate,final_cr3));
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00086_READY\r\n");
+    serial(b"\r\nVEYRA_PART00087_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -2146,6 +2211,11 @@ unsafe fn switch_mtrr_digest(width:u8,supported:bool)->u64{
         }).unwrap_or_else(|_|switchplan_error(switchplan::Error::Changed));
     }
     digest.value()
+}
+fn executor_error(e:switch_executor::Error)->!{
+    log(Error,"executor",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR EXECUTOR\r\n");
+    stop()
 }
 fn switchplan_error(e:switchplan::Error)->!{
     log(Error,"switchplan",format_args!("rejected {:?}",e));

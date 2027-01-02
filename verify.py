@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00086_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00086_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00087_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00087_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00086_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00087_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00086_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00087_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+3384
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00086_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00087_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -1346,7 +1346,7 @@ published83=f"[recovery] published base={rb83:#x} generation=1 state=prepared by
 excluded83=f"[recovery] pmm_exclusion=ok frame={rb83:#x} free=rejected counters=unchanged"
 retained83=f"[recovery] retained=ok base={rb83:#x} checksum=0x{rwords83[48]:016x} marker=0x{marker83:016x} after_pmm_heap=true root={cr3:#x} armed=false active=false"
 assert log.count(published83)==log.count(excluded83)==log.count(retained83)==1
-assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00086_READY")
+assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00087_READY")
 assert "[recovery] inject" not in log
 
 
@@ -1377,7 +1377,7 @@ assert words==[0x564c585246524d31,0x1111111111111111,0x2222222222222222,0x333333
 rexclude=f"[recovery-stack] pmm_exclusion=ok frames=16 base={rs_base:#x} free=rejected counters=unchanged"
 rlate=f"[recovery-stack] retained=ok base={rs_base:#x} canary=ok usable_zero=true root={cr3:#x} active=false"
 assert all(log.count(v)==1 for v in (rpolicy,raudit,rexclude,rlate))
-assert log.index("[recovery-stack] inherited")<log.index(rpolicy)<log.index("[protection] plan=ok")<log.index("[recovery-stack] raw")<log.index(raudit)<log.index(expected_cont)<log.index("[recovery-stack] frame")<log.index("[trampoline] range name=code")<log.index(rexclude)<log.index("[heap] capacity=")<log.index(rlate)<log.index("VEYRA_PART00086_READY")
+assert log.index("[recovery-stack] inherited")<log.index(rpolicy)<log.index("[protection] plan=ok")<log.index("[recovery-stack] raw")<log.index(raudit)<log.index(expected_cont)<log.index("[recovery-stack] frame")<log.index("[trampoline] range name=code")<log.index(rexclude)<log.index("[heap] capacity=")<log.index(rlate)<log.index("VEYRA_PART00087_READY")
 assert "[recovery-stack] inject" not in log
 
 # Verify the actual bounded alternate-stack wrapper and leaf from the
@@ -1496,5 +1496,54 @@ assert [int(w,16) for i,w in sw_record]==sw_words
 sw_decision=f"[switchplan] decision=retain-inherited blockers={sw_blockers:#x} model_allowed={tbool(model_allowed)} view_diff={tbool(view!=s4)} forward={len(forward)} prefixes={len(forward)+1} digest={model_digest:#018x} checksum={sw_words[49]:#018x} root={s3:#x} target={tr:#x} armed=false executed=false"
 sw_late=f"[switchplan] retained=ok checksum={sw_words[49]:#018x} root={s3:#x} executed=false"
 assert log.count(sw_decision)==log.count(sw_late)==1
-assert log.index("[switchplan] inherited baseline")<log.index("[fbmap] cache")<log.index(aaudit)<log.index("[switchplan] recheck")<log.index("[switchplan] record index=49")<log.index("[switchplan] restored prefix=0")<log.index(sw_decision)<log.index("[pmm] regions=")<log.index(sw_late)<log.index("VEYRA_PART00086_READY")
+assert log.index("[switchplan] inherited baseline")<log.index("[fbmap] cache")<log.index(aaudit)<log.index("[switchplan] recheck")<log.index("[switchplan] record index=49")<log.index("[switchplan] restored prefix=0")<log.index(sw_decision)<log.index("[pmm] regions=")<log.index(sw_late)<log.index("VEYRA_PART00087_READY")
 assert "[switchplan] inject" not in log
+# Part 87: independently validate the complete linked EFI instruction
+# sequence, all offsets and branch targets, not just a guest-side hash.
+ex=tuple(map(lambda x:int(x,0),unique(r"\[executor\] code start=(0x[0-9a-f]+) body=(0x[0-9a-f]+) load=(0x[0-9a-f]+) sample=(0x[0-9a-f]+) restore=(0x[0-9a-f]+) restored=(0x[0-9a-f]+) reject=(0x[0-9a-f]+) trap=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d+) hash=(0x[0-9a-f]+) abi=win64")))
+ex_start,ex_body,ex_load,ex_sample,ex_restore,ex_restored,ex_reject,ex_trap,ex_end,ex_size,ex_hash=ex
+assert tuple(a-ex_start for a in ex[:9])==(0,2,60,63,67,70,90,96,98)
+assert ex_size==98
+ex_images=[]
+for i in range(section_count):
+    name,v,r,raw,ptr,*_=struct.unpack_from("<8sIIIIIIHHI",efi,opt+optn+i*40)
+    if r<=ex_start-ib<ex_end-ib<=r+min(v,raw):
+        assert name.rstrip(b"\0")==b".text"
+        ex_images.append(efi[ptr+ex_start-ib-r:ptr+ex_end-ib-r])
+assert len(ex_images)==1
+machine=ex_images[0]
+# Rows specify each complete instruction and its precise offset.
+expected_ins=[
+    (0,"eb58"),(2,"4885d2"),(5,"7453"),(7,"f7c2ff0f0000"),(13,"754b"),
+    (15,"4839d1"),(18,"7446"),(20,"0f20d8"),(23,"4839c8"),(26,"753e"),
+    (28,"f7c1ff0f0000"),(34,"7536"),(36,"0f20e0"),(39,"4c39c0"),
+    (42,"752e"),(44,"a98000c201"),(49,"7527"),(51,"9c"),(52,"58"),
+    (53,"a900730600"),(58,"751e"),(60,"0f22da"),(63,"410f20d9"),
+    (67,"0f22d9"),(70,"0f20d8"),(73,"4839c8"),(76,"7512"),
+    (78,"b800000000"),(83,"4939d1"),(86,"0f94c0"),(89,"c3"),
+    (90,"b800000000"),(95,"c3"),(96,"0f0b")]
+end_ins=0
+for off,encoding in expected_ins:
+    op=bytes.fromhex(encoding)
+    assert off==end_ins and machine[off:off+len(op)]==op
+    end_ins+=len(op)
+    if op[0] in (0xeb,0x74,0x75):
+        assert off+2+int.from_bytes(op[1:],"little",signed=True)==(96 if off==76 else 90)
+assert end_ins==len(machine)==98 and fnv64(machine)==ex_hash
+assert machine[60:70]==bytes.fromhex("0f22da410f20d90f22d9")
+# Both roots cover every code page and prospective stack/record span.
+ex_ranges=re.findall(r"\[executor\] range name=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) role=(rx|rw) old=ok target=ok",log)
+wanted_ex=[("code",ex_start,ex_end,"rx"),("frame",rs_top-48,rs_top,"rw"),("stack",rs_floor,rs_top,"rw"),("record",rb83,rb83+4096,"rw")]
+assert len(ex_ranges)==len(wanted_ex)
+for (name,a,z,n,role),want in zip(ex_ranges,wanted_ex):
+    a,z,n=int(a,16),int(z,16),int(n)
+    assert (name,a,z,role)==want and n==check_live_range(a,z,role)
+# The eligible shape must use the actual control view, exactly one CR3
+# action, aligned distinct physical roots and no unsupported flags.
+compatible=bool(s3 and tr and s3!=tr and not (s3|tr)&~am and s4==view and not s4&0x1c20080 and not sf&0x67300 and sf&2 and len(forward)==1)
+ex_gate=sw_blockers|0x8000|(0 if compatible else 0x4000)
+ex_audit=f"[executor] audit=ok plan={sw_words[49]:#018x} gate={ex_gate:#x} compatible={tbool(compatible)} entry=reject body=unreachable cr3_writes=2 called=false executed=false root={s3:#x} target={tr:#x}"
+ex_late=f"[executor] retained=ok hash={ex_hash:#018x} gate={ex_gate:#x} root={s3:#x} called=false executed=false"
+assert log.count(ex_audit)==log.count(ex_late)==1
+assert log.index(sw_decision)<log.index("[executor] range name=code")<log.index(ex_audit)<log.index("[pmm] regions=")<log.index(sw_late)<log.index(ex_late)<log.index("VEYRA_PART00087_READY")
+assert "[executor] inject" not in log
