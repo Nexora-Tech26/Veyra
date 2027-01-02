@@ -22,6 +22,7 @@ mod guard;
 mod trampoline;
 mod smp;
 mod activation;
+mod recovery;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -32,6 +33,7 @@ mod heap;
 struct HeapStorage([u8; 65536]);
 static mut EARLY_HEAP: HeapStorage = HeapStorage([0; 65536]);
 static mut PAGE_TABLE_ARENA: arena::Arena = arena::Arena::new();
+static mut RECOVERY_SLOT: recovery::Slot = recovery::Slot::new();
 mod paging;
 mod fault;
 mod logger;
@@ -172,6 +174,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         Spec::new(Kind::Heap,core::ptr::addr_of!(EARLY_HEAP) as u64,core::mem::size_of::<HeapStorage>() as u64),
         emergency,idt,gdt,tss,
         Spec::new(Kind::PageTables,core::ptr::addr_of!(PAGE_TABLE_ARENA) as u64,arena::BYTES),
+        Spec::new(Kind::Recovery,core::ptr::addr_of!(RECOVERY_SLOT) as u64,recovery::PAGE),
     ];
     // Negative image changes registry metadata only, never actual pointers.
     if cfg!(feature="test-resource-overlap") { specs[3].base=specs[2].base; }
@@ -337,7 +340,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         resource_error(e)
     }
     // Check whole-image pages independently, including executable code and
-    // all data outside the nine registered static objects.
+    // all data outside the registered static objects.
     let injected_image=cfg!(feature="test-image-free").then_some((extent.base(),extent.base()+image::PAGE));
     if let Err(e)=extent.check_free(memory.plan.regions().iter().map(|r|(r.start,r.end)).chain(injected_image)) {
         image_error(e)
@@ -1529,6 +1532,50 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"activation",format_args!("decision=retain-inherited blockers={:#x} cpu={:#x} topology={:#x} mp={:#x} ram_blocked={} framebuffer_blocked={} audits={:#x} deferred={:#x} root={:#x} target={:#x} arena_digest={:#018x} checksum={:#018x} readback=ok active=false",
         decision_blockers,evidence.cpu,evidence.topology,evidence.mp,evidence.ram_blocked,evidence.framebuffer_blocked,evidence.audits,
         activation::DEFERRED,decision_state.cr3,candidate_root,after_digest,decision.words[19]));
+    // Durable for this kernel lifetime, not a persistent-on-disk record.
+    // The global page is registered and reserved before any allocator use.
+    let recovery_ptr=core::ptr::addr_of_mut!(RECOVERY_SLOT);
+    let recovery_base=recovery_ptr as u64;
+    let recovery_range=resource(Kind::Recovery);
+    if recovery_range.start!=recovery_base||recovery_range.bytes()!=recovery::PAGE||
+        recovery_base%recovery::PAGE!=0||!extent.contains(recovery_base,recovery::PAGE)||
+        !reservations.contains_page(recovery_base)||info.check_retained_range(recovery_base,recovery::PAGE).is_err()||
+        layout.ranges().iter().any(|r|r.kind!=Kind::Recovery&&r.start<recovery_range.end&&recovery_base<r.end)||
+        memory.plan.regions().iter().any(|r|r.start<recovery_range.end&&recovery_base<r.end){
+        recovery_error(recovery::Error::Ownership);
+    }
+    let mapped_recovery=continuity::range(recovery_base,recovery::PAGE,continuity::Role::Rw,|va|{
+        let mut p=lookup(va)?;
+        if cfg!(feature="test-recovery-map"){
+            let original=p.target_flags;p.target_flags^=2;
+            log(Info,"recovery",format_args!("inject mapping va={:#x} original={:#x} flags={:#x}",va,original,p.target_flags));
+        }
+        Some(p)
+    }).unwrap_or_else(|_|recovery_error(recovery::Error::Mapping));
+    let old_recovery=paging::translate_flags(cr3,five,recovery_base,read_entry).unwrap_or_else(||recovery_error(recovery::Error::Mapping));
+    if mapped_recovery!=1||old_recovery.physical!=recovery_base||
+        !decision_state.same_controls(transition_state()){recovery_error(recovery::Error::Mapping);}
+    log(Info,"recovery",format_args!("page base={:#x} end={:#x} bytes={} old_pa={:#x} old_leaf={} target_flags={:#018x} owner=image-static exclusive=true retained=true reserved=true pmm_excluded=true old_rw=true target_rw_nx=true active=false",
+        recovery_base,recovery_range.end,recovery::PAGE,old_recovery.physical,old_recovery.size,continuity::Role::Rw.flags()));
+    let recovery_record=recovery::Record::new(recovery_base,record.words,decision.words).unwrap_or_else(|e|recovery_error(e));
+    recovery::Slot::publish(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
+    let recovered=recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
+    for (i,w) in recovered.words.iter().enumerate(){log(Info,"recovery",format_args!("record index={} word={:#018x}",i,w));}
+    log(Info,"recovery",format_args!("published base={:#x} generation=1 state=prepared bytes={} words={} checksum={:#018x} marker={:#018x} padding_words={} zero_before=true readback=ok armed=false active=false",
+        recovery_base,recovery::BYTES,recovery::WORDS,recovered.words[44],recovery::MARKER,recovery::CAPACITY-recovery::WORDS-1));
+    if cfg!(feature="test-recovery-checksum"){
+        let p=recovery_ptr.cast::<u64>().add(12);
+        let old=core::ptr::read_volatile(p);core::ptr::write_volatile(p,old^1);
+        log(Info,"recovery",format_args!("inject checksum index=12 original={:#x} word={:#x}",old,old^1));
+    }
+    if cfg!(feature="test-recovery-padding"){
+        let p=recovery_ptr.cast::<u64>().add(recovery::CAPACITY-2);
+        let old=core::ptr::read_volatile(p);core::ptr::write_volatile(p,old^1);
+        log(Info,"recovery",format_args!("inject padding index=510 original={:#x} word={:#x}",old,old^1));
+    }
+    recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
+    if !decision_state.same_controls(transition_state())||final_regs!=continuity_registers()||
+        actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err(){recovery_error(recovery::Error::Controls);}
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1575,6 +1622,10 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if a==guard.base()||b==guard.base()||frames.free_page(guard.base())!=Err(boot::FreeError::Invalid)||
         guard_snapshot!=(frames.allocations,frames.releases,frames.remaining){guard_error(guard::Error::Ownership);}
     log(Info,"guard",format_args!("pmm_exclusion=ok frame={:#x} free=rejected counters=unchanged",guard.base()));
+    let recovery_snapshot=(frames.allocations,frames.releases,frames.remaining);
+    if a==recovery_base||b==recovery_base||frames.free_page(recovery_base)!=Err(boot::FreeError::Invalid)||
+        recovery_snapshot!=(frames.allocations,frames.releases,frames.remaining){recovery_error(recovery::Error::Ownership);}
+    log(Info,"recovery",format_args!("pmm_exclusion=ok frame={:#x} free=rejected counters=unchanged",recovery_base));
     log(Info, "pmm", format_args!("allocated=2 a={:#x} b={:#x} remaining={}", a, b, frames.remaining));
     frames.free_page(a).unwrap();
     assert_eq!(frames.free_page(a), Err(boot::FreeError::DoubleFree));
@@ -1746,8 +1797,14 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if let Err(e)=bounds.check_live(final_rsp).and_then(|_|stack::check_guard()) {
         kernel_stack_error(e)
     }
+    let late_recovery=recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
+    let final_cr3:u64;
+    asm!("mov {}, cr3",out(reg) final_cr3,options(nomem,nostack,preserves_flags));
+    if final_cr3!=cr3{recovery_error(recovery::Error::Controls);}
+    log(Info,"recovery",format_args!("retained=ok base={:#x} checksum={:#018x} marker={:#018x} after_pmm_heap=true root={:#x} armed=false active=false",
+        recovery_base,late_recovery.words[44],recovery::MARKER,final_cr3));
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00082_READY\r\n");
+    serial(b"\r\nVEYRA_PART00083_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -2022,6 +2079,12 @@ fn continuity_error(e:continuity::Error)->! {
 fn guard_error(e:guard::Error)->! {
     log(Error,"guard",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR STACK_GUARD_PLAN\r\n");
+    stop()
+}
+
+fn recovery_error(e:recovery::Error)->! {
+    log(Error,"recovery",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR RECOVERY_SLOT\r\n");
     stop()
 }
 

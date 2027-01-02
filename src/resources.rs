@@ -1,18 +1,18 @@
 //! Fixed-capacity registry of the live, retained boot objects. Byte extents
 //! are exact so independent objects may share a page, but never a byte.
-pub const COUNT: usize = 9;
+pub const COUNT: usize = 10;
 pub const PAGE: u64 = 4096;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Kind { Map, Entry, Stack, Heap, Emergency, Idt, Gdt, Tss, PageTables }
+pub enum Kind { Map, Entry, Stack, Heap, Emergency, Idt, Gdt, Tss, PageTables, Recovery }
 impl Kind {
     pub fn label(self)->&'static str {
         match self { Self::Map=>"map",Self::Entry=>"entry",Self::Stack=>"stack",
             Self::Heap=>"heap",Self::Emergency=>"emergency",Self::Idt=>"idt",
-            Self::Gdt=>"gdt",Self::Tss=>"tss",Self::PageTables=>"page_tables" }
+            Self::Gdt=>"gdt",Self::Tss=>"tss",Self::PageTables=>"page_tables", Self::Recovery=>"recovery" }
     }
     pub fn alignment(self)->u64 {
-        match self { Self::Stack|Self::Heap|Self::PageTables=>4096, Self::Entry|Self::Emergency|Self::Idt=>16,
+        match self { Self::Stack|Self::Heap|Self::PageTables|Self::Recovery=>4096, Self::Entry|Self::Emergency|Self::Idt=>16,
             Self::Map|Self::Gdt=>8, Self::Tss=>1 }
     }
 }
@@ -25,7 +25,7 @@ impl Spec {
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error {
-    Zero(Kind), Overflow(Kind), Alignment(Kind), Duplicate(Kind),
+    Zero(Kind), Overflow(Kind), Alignment(Kind), Size(Kind), Duplicate(Kind),
     Overlap(Kind,Kind), NotRetained(Kind), FreeOverlap(Kind), InvalidFreeRange,
     PageOverflow(Kind), ReservationNotRetained(u64), ReservedPage(u64),
 }
@@ -35,6 +35,7 @@ pub struct Range { pub kind:Kind, pub start:u64, pub end:u64 }
 impl Range {
     fn from_spec(s:Spec)->Result<Self,Error> {
         if s.base==0 || s.bytes==0 { return Err(Error::Zero(s.kind)); }
+        if s.kind==Kind::Recovery && s.bytes!=PAGE { return Err(Error::Size(s.kind)); }
         if s.base%s.kind.alignment()!=0 { return Err(Error::Alignment(s.kind)); }
         let end=s.base.checked_add(s.bytes).ok_or(Error::Overflow(s.kind))?;
         Ok(Self{kind:s.kind,start:s.base,end})
@@ -157,7 +158,7 @@ mod tests {
          Spec::new(Stack,0x20000,0x4000),Spec::new(Heap,0x30000,0x1000),
          Spec::new(Emergency,0x38000,0x1000),Spec::new(Idt,0x40000,0x1000),
          Spec::new(Gdt,0x41000,40),Spec::new(Tss,0x41028,104),
-         Spec::new(PageTables,0x50000,0x4000)]
+         Spec::new(PageTables,0x50000,0x4000),Spec::new(Recovery,0x54000,0x1000)]
     }
     #[test]
     fn exact_extents_unsorted_and_adjacent() {
@@ -179,6 +180,8 @@ mod tests {
         assert_eq!(Layout::new(s),Err(Error::Alignment(Stack)));
         s=specs();s[2].base=u64::MAX-4095;
         assert_eq!(Layout::new(s),Err(Error::Overflow(Stack)));
+        s=specs();s[9].bytes=4095;
+        assert_eq!(Layout::new(s),Err(Error::Size(Recovery)));
         s=specs();s[2].kind=Map;
         assert_eq!(Layout::new(s),Err(Error::Duplicate(Map)));
     }
@@ -212,9 +215,9 @@ mod tests {
             PageRange{start:0x30000,end:0x31000},
             PageRange{start:0x38000,end:0x39000},
             PageRange{start:0x40000,end:0x42000},
-            PageRange{start:0x50000,end:0x54000},
+            PageRange{start:0x50000,end:0x55000},
         ]);
-        assert_eq!(r.pages(),15);
+        assert_eq!(r.pages(),16);
         assert_eq!(r.duplicate_claims(),1);
         assert_eq!(r.pages()*PAGE-l.bytes(),7792);
     }
@@ -227,7 +230,7 @@ mod tests {
         let r=Layout::new(s).unwrap().reservations().unwrap();
         assert_eq!(r.ranges()[0],PageRange{start:0x10000,end:0x13000});
         assert_eq!(r.ranges()[4],PageRange{start:0x40000,end:0x43000});
-        assert_eq!(r.pages(),16);
+        assert_eq!(r.pages(),17);
         assert_eq!(r.duplicate_claims(),1);
     }
     #[test]
@@ -262,6 +265,7 @@ mod tests {
         assert_eq!(l.check_free([(0x23000,0x25000)]),Err(Error::FreeOverlap(Stack)));
         assert_eq!(l.check_free([(0x41000,0x42000)]),Err(Error::FreeOverlap(Gdt)));
         assert_eq!(l.check_free([(0x53000,0x54000)]),Err(Error::FreeOverlap(PageTables)));
+        assert_eq!(l.check_free([(0x54000,0x55000)]),Err(Error::FreeOverlap(Recovery)));
         for p in [(0x1000,0x1000),(0x2000,0x1000),(1,0x1000),(0x1000,0x1001)] {
             assert_eq!(l.check_free([p]),Err(Error::InvalidFreeRange));
         }

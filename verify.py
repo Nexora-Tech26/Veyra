@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00082_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00082_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00083_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00083_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00082_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00083_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00082_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00083_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,13 +269,13 @@ assert top<=packet_addr or base>=packet_addr+3384
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00082_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00083_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
 registered=re.findall(r"\[resources\] region=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d+) alignment=(\d+) owner=image-static",log)
 expected={"map":(131072,8),"entry":(3392,16),"stack":(262144,4096),"heap":(65536,4096),
-          "emergency":(16384,16),"idt":(4096,16),"gdt":(40,8),"tss":(104,1),"page_tables":(262144,4096)}
+          "emergency":(16384,16),"idt":(4096,16),"gdt":(40,8),"tss":(104,1),"page_tables":(262144,4096),"recovery":(4096,4096)}
 assert len(registered)==len(expected)
 objects={}
 for name,begin,finish,n,alignment in registered:
@@ -294,9 +294,9 @@ assert estack and objects["emergency"]==tuple(int(v,16) for v in estack.groups()
 tables=re.search(r"\[descriptor\] GDT base=(0x[0-9a-f]+) limit=39 IDT base=(0x[0-9a-f]+) limit=4095 entries=256",log)
 assert tables and objects["gdt"][0]==int(tables[1],16) and objects["idt"][0]==int(tables[2],16)
 total=sum(n for n,alignment in expected.values())
-assert f"[resources] retention=ok regions=9 bytes={total} overlaps=none" in log
+assert f"[resources] retention=ok regions=10 bytes={total} overlaps=none" in log
 plan=re.search(r"\[pmm\] regions=(\d+) pages=",log)
-assert plan and f"[resources] free_plan=ok regions={plan[1]} protected=9 bytes={total}" in log
+assert plan and f"[resources] free_plan=ok regions={plan[1]} protected=10 bytes={total}" in log
 assert log.index("[resources] retention=ok") < log.index("[progress] completed=0/7")
 assert log.index("[resources] free_plan=ok") < log.index("[pmm] allocated=2") < log.index("[heap] capacity=")
 
@@ -451,7 +451,7 @@ for i,row in enumerate(pe_rows):
         by_rva[va]=role
 assert all(any(r<=a-ib<b-ib<=end and role=="rw" for r,end,role in roles_by_section) for a,b in objects.values())
 assert all(any(r<=ip-ib<end and role=="rx" for r,end,role in roles_by_section) for ip in (li,ki))
-assert f"[pe] validated sections={count} image_bytes={img_bytes} header_bytes={hdr_bytes} entry_rva={entry_rva:#x} entry_roles=ok resources=9" in log
+assert f"[pe] validated sections={count} image_bytes={img_bytes} header_bytes={hdr_bytes} entry_rva={entry_rva:#x} entry_roles=ok resources=10" in log
 from collections import Counter
 expected=Counter(by_rva.get(rva,"gap") for rva in range(0,img_bytes,page))
 audit=re.findall(r"\[pe\] access role=(header|rx|ro|rw|gap) pages=(\d+) read=(\d+) write=(\d+) execute=(\d+) user=(\d+) excess_read=(\d+) excess_write=(\d+) excess_execute=(\d+) mismatch=(\d+)",log)
@@ -502,7 +502,7 @@ assert sum(plan_counts.values())==np
 assert all(any(a<=ip<b and pol=="rx" for a,b,pol in target_ranges) for ip in (li,ki))
 assert any(a<=guard_base<guard_end<=b and pol=="none" for a,b,pol in target_ranges)
 assert all(any(a<=(guard_end if name=="stack" else start)<end<=b and pol=="rw" for a,b,pol in target_ranges) for name,(start,end) in objects.items())
-plan_summary=f"[protection] plan=ok ranges={len(target_ranges)} pages={np} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} unmapped={plan_counts['none']} entry_points=2 resources=9 supervisor_only=true wx=0 wp={str(wp).lower()} nxe={str(nxe).lower()} applied=false"
+plan_summary=f"[protection] plan=ok ranges={len(target_ranges)} pages={np} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} unmapped={plan_counts['none']} entry_points=2 resources=10 supervisor_only=true wx=0 wp={str(wp).lower()} nxe={str(nxe).lower()} applied=false"
 assert log.count(plan_summary)==1
 assert log.index("[pe] access_audit=ok") < log.index("[protection] range start=") < log.index("[protection] plan=ok") < log.index("[pmm] regions=")
 
@@ -1035,7 +1035,7 @@ def check_live_range(a,z,role):
     for v in range(start,end,4096):assert leaf_by_va[v]==v|flags,(hex(v),role)
     return (end-start)//4096
 regions=re.findall(r"\[continuity\] range name=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) role=(rx|rw|ro) old=ok target=ok",log)
-assert len(regions)==14
+assert len(regions)==15
 rnames={};claim_count=0
 for name,a,z,n,role in regions:
     a,z,n=int(a,16),int(z,16),int(n)
@@ -1071,7 +1071,7 @@ for j,row in enumerate(gates):
     assert high==vec>>32
     gc+=check_live_range(tgt,tgt+15,"rx")
 assert leaf_by_va[sbase]==0
-expected_cont=f"[continuity] audit=ok ranges=14 page_claims={claim_count} gates=256 gate_page_claims={gc} guard_mapped=false guard_canary=ok inherited_root={cr3:#x} detached_root={ab:#x} cpu_blockers={b:#x} recovery=planned-only activation_blocked=true active=false"
+expected_cont=f"[continuity] audit=ok ranges=15 page_claims={claim_count} gates=256 gate_page_claims={gc} guard_mapped=false guard_canary=ok inherited_root={cr3:#x} detached_root={ab:#x} cpu_blockers={b:#x} recovery=planned-only activation_blocked=true active=false"
 assert log.count(expected_cont)==1
 assert "[continuity] recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only" in log
 assert log.index("[transition] unchanged")<log.index("[continuity] live")<log.index("[continuity] range")<log.index("[continuity] gate index=255")<log.index(expected_cont)<log.index("[pmm] regions=")
@@ -1317,3 +1317,30 @@ decision82=f"[activation] decision=retain-inherited blockers={blockers82:#x} cpu
 assert log.count(pre82)==log.count(decision82)==1,decision82
 assert log.index(mpgate)<log.index(pre82)<log.index("[activation] record index=19")<log.index(decision82)<log.index("[continuity] recovery")<log.index("[pmm] regions=")
 assert "[activation] inject" not in log and blockers82&0x700==0x700
+
+
+# The complete recovery page is an independent registered, reserved image
+# object. Reconstruct the persisted nested records and their outer receipt.
+rb83,re83=objects["recovery"]
+assert re83-rb83==4096 and rb83%4096==0 and ib<=rb83<re83<=ie
+assert all(not (a<re83 and rb83<z) for name,(a,z) in objects.items() if name!="recovery")
+assert any(a<=rb83<re83<=z for a,z in union)
+assert all(not rb83<=int(p,16)<re83 for p in allocated.groups())
+assert check_live_range(rb83,re83,"rw")==1
+page83=unique(r"\[recovery\] page base=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d+) old_pa=(0x[0-9a-f]+) old_leaf=(\d+) target_flags=(0x[0-9a-f]+) owner=image-static exclusive=true retained=true reserved=true pmm_excluded=true old_rw=true target_rw_nx=true active=false")
+rbase,rend,rbytes,rpa,rleaf,rflags=map(lambda x:int(x,0),page83)
+assert (rbase,rend,rbytes,rpa,rflags)==(rb83,re83,4096,rb83,0x8000000000000003)
+assert rleaf in {row[2] for row in ram_ident if row[3]<=rb83<row[4]}
+rwords83=[int.from_bytes(b"VELIXRS1","little"),1,360,rb83,1,1,16,20]+adwords82+wanted82
+assert len(rwords83)==44
+rwords83.append(fnv64(struct.pack("<44Q",*rwords83)))
+observed83=re.findall(r"\[recovery\] record index=(\d+) word=(0x[0-9a-f]+)",log)
+assert [int(i) for i,w in observed83]==list(range(45))
+assert [int(w,16) for i,w in observed83]==rwords83
+marker83=int.from_bytes(b"VELIXRD1","little")
+published83=f"[recovery] published base={rb83:#x} generation=1 state=prepared bytes=360 words=45 checksum=0x{rwords83[44]:016x} marker=0x{marker83:016x} padding_words=466 zero_before=true readback=ok armed=false active=false"
+excluded83=f"[recovery] pmm_exclusion=ok frame={rb83:#x} free=rejected counters=unchanged"
+retained83=f"[recovery] retained=ok base={rb83:#x} checksum=0x{rwords83[44]:016x} marker=0x{marker83:016x} after_pmm_heap=true root={cr3:#x} armed=false active=false"
+assert log.count(published83)==log.count(excluded83)==log.count(retained83)==1
+assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00083_READY")
+assert "[recovery] inject" not in log

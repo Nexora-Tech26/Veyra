@@ -6,6 +6,9 @@ mode=normal
 features=()
 marker=VEYRA_KERNEL_BOOT_OK
 case "${1:-}" in
+ --test-recovery-map) mode=recovery-map; features=(--features test-recovery-map); shift;;
+ --test-recovery-checksum) mode=recovery-checksum; features=(--features test-recovery-checksum); shift;;
+ --test-recovery-padding) mode=recovery-padding; features=(--features test-recovery-padding); shift;;
  --test-activation-checksum) mode=activation-checksum; features=(--features test-activation-checksum); shift;;
  --test-activation-stale) mode=activation-stale; features=(--features test-activation-stale); shift;;
  --test-activation-arena) mode=activation-arena; features=(--features test-activation-arena); shift;;
@@ -84,17 +87,17 @@ objdump -h -p out/BOOTX64.EFI >out/layout.txt
 grep -q 'pei-x86-64' out/layout.txt
 grep -q 'EFI application' out/layout.txt
 for section in .text .data .rdata .reloc; do grep -Fq "$section " out/layout.txt; done
-img=out/Veyra-Part00082-AMD64.img
+img=out/Veyra-Part00083-AMD64.img
 rm -f "$img"
 truncate -s 16M "$img"
 mformat -N 8 -i "$img" ::
 mmd -i "$img" ::EFI ::EFI/BOOT
 mcopy -i "$img" out/BOOTX64.EFI ::EFI/BOOT/
-iso=out/Veyra-Part00082-AMD64.iso
+iso=out/Veyra-Part00083-AMD64.iso
 rm -f "$iso"
 touch -d "@$SOURCE_DATE_EPOCH" "$img" out/BOOTX64.EFI
 xorriso -as mkisofs --modification-date=2026010100000000 --set_all_file_dates 2026010100000000 -V VEYRA -o "$iso" -e boot.img -no-emul-boot -graft-points "boot.img=$img" "EFI/BOOT/BOOTX64.EFI=out/BOOTX64.EFI"
-(cd out && sha256sum Veyra-Part00082-AMD64.iso > SHA256SUMS)
+(cd out && sha256sum Veyra-Part00083-AMD64.iso > SHA256SUMS)
 # Verify the published ISO, not only the staging files.
 (
     cd out
@@ -150,7 +153,7 @@ for i in {1..300}; do
         grep -Fq "[ERROR] [handoff] Rejected ABI: $expected" "$log"
     fi
     grep -Fq 'map_preflight=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -162,7 +165,7 @@ for i in {1..300}; do
     grep -Fq "[ERROR] [entry] Rejected entry: $expected" "$log"
     grep -Fq 'map_preflight=ok' "$log"
     grep -Fq '[entry] published addr=' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -178,7 +181,7 @@ for i in {1..300}; do
     fi
     grep -Fq "[ERROR] [stack] Rejected stack: $expected" "$log"
     grep -Fq 'map_preflight=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[progress\]|entry_wire=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -190,20 +193,20 @@ for i in {1..300}; do
         grep -Fq '[ERROR] [resources] Rejected resources: Overlap(Stack, Heap)' "$log"
         if grep -Eq '\[progress\]|retention=ok' "$log"; then exit 1; fi
     else
-        grep -Fq '[resources] retention=ok regions=9' "$log"
+        grep -Fq '[resources] retention=ok regions=10' "$log"
         grep -Fq '[ERROR] [resources] Rejected resources: FreeOverlap(Stack)' "$log"
     fi
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
  fi
  if [[ $mode == reservation-free ]] && grep -Fxq 'VEYRA_BOOT_ERROR BOOT_RESOURCES' <<<"$snapshot"; then
     cat "$log"
-    grep -Fq '[resources] retention=ok regions=9' "$log"
+    grep -Fq '[resources] retention=ok regions=10' "$log"
     grep -Fq '[reservations] merged=' "$log"
     grep -Eq '\[ERROR\] \[resources\] Rejected resources: ReservedPage\([0-9]+\)' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -219,7 +222,7 @@ for i in {1..300}; do
         grep -Fq '[image] validated base=' "$log"
         grep -Fq '[ERROR] [image] Rejected loaded image: FreeOverlap' "$log"
     fi
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] allocated=|\[heap\] capacity=|free_plan=ok' "$log"; then exit 1; fi
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
     exit 0
@@ -228,7 +231,7 @@ for i in {1..300}; do
     cat "$log"
     grep -Fq '[image] free_plan=ok' "$log"
     grep -Fq '[stack] identity_pages=64/64' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[paging\] image start=' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[paging\] image start=' "$log"; then exit 1; fi
     # Failing page must be the very last page of the real loaded image.
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
@@ -251,7 +254,7 @@ PYTEST
  if [[ $mode == table-ownership || $mode == table-free ]] && grep -Fxq 'VEYRA_BOOT_ERROR TABLE_INVENTORY' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[stack] identity_pages=64/64' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|table_free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|table_free_plan=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -274,7 +277,7 @@ PYTEST
  if [[ $mode == hierarchy-link || $mode == hierarchy-free ]] && grep -Fxq 'VEYRA_BOOT_ERROR TABLE_HIERARCHY' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[paging] table_free_plan=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|hierarchy_free_plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|hierarchy_free_plan=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -301,7 +304,7 @@ PYTEST
  if [[ $mode == permission-code || $mode == permission-stack ]] && grep -Fxq 'VEYRA_BOOT_ERROR IMAGE_PERMISSION' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[paging] hierarchy_free_plan=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|permission_roles=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|permission_roles=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -324,7 +327,7 @@ PYTEST
  if [[ $mode == section-overlap || $mode == section-resource ]] && grep -Fxq 'VEYRA_BOOT_ERROR PE_SECTIONS' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[paging] permission_roles=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|access_audit=ok|\[pe\] validated' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|access_audit=ok|\[pe\] validated' "$log"; then exit 1; fi
     if [[ $mode == section-overlap ]]; then
         grep -Fq '[ERROR] [pe] Rejected PE section inventory: Overlap(1)' "$log"
     else
@@ -337,7 +340,7 @@ PYTEST
  if [[ $mode == protection-hole || $mode == protection-role ]] && grep -Fxq 'VEYRA_BOOT_ERROR PROTECTION_PLAN' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[pe] access_audit=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[protection\] plan=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[protection\] plan=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -360,7 +363,7 @@ PYTEST
     cat "$log"
     grep -Fq '[protection] plan=ok' "$log"
     grep -Fq '[pte] format ' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[pte\] encode=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[pte\] encode=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -381,7 +384,7 @@ PYTEST
  if [[ $mode == arena-alias || $mode == arena-dirty ]] && grep -Fxq 'VEYRA_BOOT_ERROR PAGING_ARENA' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[pte] encode=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[arena\] empty=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[arena\] empty=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -402,7 +405,7 @@ PYTEST
  if [[ $mode == fresh-capacity || $mode == fresh-alias ]] && grep -Fxq 'VEYRA_BOOT_ERROR FRESH_HIERARCHY' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[arena] empty=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[fresh\] (built|readback=ok)' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[fresh\] (built|readback=ok)' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -421,7 +424,7 @@ PYTEST
  if [[ $mode == audit-extra || $mode == audit-orphan ]] && grep -Fxq 'VEYRA_BOOT_ERROR RAW_HIERARCHY' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[fresh] readback=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[audit\] census=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[audit\] census=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -441,7 +444,7 @@ PYTEST
  if [[ $mode == fbmap-overlap || $mode == fbmap-alias ]] && grep -Fxq 'VEYRA_BOOT_ERROR FB_MAPPING' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[audit] census=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[fbmap\] coverage=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[fbmap\] coverage=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -463,7 +466,7 @@ PYTEST
  if [[ $mode == mtrr-default || $mode == mtrr-mask ]] && grep -Fxq 'VEYRA_BOOT_ERROR MTRR_INVENTORY' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[fbmap] coverage=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[mtrr\] snapshot=ok|\[mtrr\] framebuffer=checked' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[mtrr\] snapshot=ok|\[mtrr\] framebuffer=checked' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -486,7 +489,7 @@ PYTEST
  if [[ $mode == device-flags || $mode == device-cache ]] && grep -Fxq 'VEYRA_BOOT_ERROR DEVICE_PTE' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[mtrr] framebuffer=checked' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[device-pte\] encode=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[device-pte\] encode=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -511,7 +514,7 @@ PYTEST
     cat "$log"
     grep -Fq '[audit] census=ok' "$log"
     grep -Fq '[device-tree] readback=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[device-tree\] audit=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[device-tree\] audit=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -536,7 +539,7 @@ PYTEST
  if [[ $mode == continuity-page || $mode == continuity-gate ]] && grep -Fxq 'VEYRA_BOOT_ERROR CONTINUITY' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[transition] unchanged' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[continuity\] audit=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[continuity\] audit=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -561,7 +564,7 @@ PYTEST
     cat "$log"
     grep -Fq '[transition] unchanged' "$log"
     grep -Fq '[audit] census=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[guard\] audit=ok|\[continuity\] live' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[guard\] audit=ok|\[continuity\] live' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -588,7 +591,7 @@ PYTEST
  if [[ $mode == trampoline-record || $mode == trampoline-observation ]] && grep -Fxq 'VEYRA_BOOT_ERROR TRAMPOLINE' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[continuity] audit=ok' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[trampoline\] audit=ok' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[trampoline\] audit=ok' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys
 from pathlib import Path
@@ -614,7 +617,7 @@ PYTEST
  if [[ $mode == activation-checksum || $mode == activation-stale || $mode == activation-arena ]] && grep -Fxq 'VEYRA_BOOT_ERROR ACTIVATION_DECISION' <<<"$snapshot"; then
     cat "$log"
     grep -Fq '[mp] gate' "$log"
-    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00082_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[activation\] decision=' "$log"; then exit 1; fi
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[activation\] decision=' "$log"; then exit 1; fi
     python3 - "$mode" "$log" <<'PYTEST'
 import re,sys,struct
 from pathlib import Path
@@ -645,6 +648,40 @@ else:
     error="ArenaChanged"
 assert "[ERROR] [activation] rejected "+error in log
 assert log.index("[mp] gate")<log.index("[activation] record index=19")<log.index("[activation] inject")<log.index("[ERROR] [activation]")
+PYTEST
+    mkdir -p "$root/out"
+    cp "$log" "$root/out/$mode-rejected.log"
+    exit 0
+ fi
+ if [[ $mode == recovery-map || $mode == recovery-checksum || $mode == recovery-padding ]] && grep -Fxq 'VEYRA_BOOT_ERROR RECOVERY_SLOT' <<<"$snapshot"; then
+    cat "$log"
+    grep -Fq '[activation] decision=retain-inherited' "$log"
+    if grep -Eq 'VEYRA_(KERNEL_BOOT_OK|PART00083_READY|BOOTINFO_V2_OK|NESTED_FAULT|PANIC|EXCEPTION)|\[pmm\] regions=|\[pmm\] allocated=|\[heap\] capacity=|\[recovery\] retained=' "$log"; then exit 1; fi
+    python3 - "$mode" "$log" <<'PYTEST'
+import re,sys,struct
+from pathlib import Path
+mode,path=sys.argv[1:]
+log=Path(path).read_text()
+base,end=map(lambda x:int(x,16),re.search(r"\[resources\] region=recovery start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=4096 alignment=4096",log).groups())
+assert base%4096==0 and end-base==4096
+if mode=="recovery-map":
+    a,old,new=map(lambda x:int(x,16),re.search(r"inject mapping va=(0x[0-9a-f]+) original=(0x[0-9a-f]+) flags=(0x[0-9a-f]+)",log).groups())
+    assert a==base and old==0x8000000000000003 and new==old^2
+    assert "[recovery] published" not in log and "[recovery] record index=" not in log
+    error="Mapping"
+else:
+    rows=re.findall(r"\[recovery\] record index=(\d+) word=(0x[0-9a-f]+)",log)
+    assert [int(i) for i,w in rows]==list(range(45))
+    words=[int(w,16) for i,w in rows];h=0xcbf29ce484222325
+    for byte in struct.pack("<44Q",*words[:44]):h=((h^byte)*0x100000001b3)&0xffffffffffffffff
+    assert words[:8]==[int.from_bytes(b"VELIXRS1","little"),1,360,base,1,1,16,20] and words[44]==h
+    assert "[recovery] published" in log
+    kind="checksum" if mode=="recovery-checksum" else "padding"
+    idx,old,new=map(lambda x:int(x,0),re.search(rf"inject {kind} index=(\d+) original=(0x[0-9a-f]+) word=(0x[0-9a-f]+)",log).groups())
+    assert (idx,old,new)==((12,words[12],words[12]^1) if kind=="checksum" else (510,0,1))
+    error="Checksum" if kind=="checksum" else "Padding"
+assert "[ERROR] [recovery] rejected "+error in log
+assert log.index("[activation] decision=")<log.index("[recovery] inject")<log.index("[ERROR] [recovery]")
 PYTEST
     mkdir -p "$root/out"
     cp "$log" "$root/out/$mode-rejected.log"
