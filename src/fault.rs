@@ -1046,6 +1046,7 @@ veyra_vector_255:
 push 0
 push 255
 jmp veyra_common
+.globl veyra_common
 veyra_common:
 cld
 mov rcx, [rsp]
@@ -1317,7 +1318,13 @@ veyra_vectors:
 "#,
     handler = sym exception
 );
-extern "C" { static veyra_vectors: [usize; 256]; }
+extern "C" { static veyra_vectors: [usize; 256]; fn veyra_common(); }
+// Addresses of the actual linked early exception machinery; no execution.
+pub unsafe fn continuity_symbols()->[u64;4] {
+    [core::ptr::addr_of!(veyra_vectors) as u64,veyra_common as *const () as u64,
+     exception as *const () as u64,report as *const () as u64]
+}
+
 extern "win64" fn exception(vector: u64, rip: u64, error: u64) -> ! {
     let cause = match vector { 0=>"DIVIDE ERROR", 1=>"DEBUG", 2=>"NMI", 3=>"BREAKPOINT", 4=>"OVERFLOW", 5=>"BOUND RANGE", 6=>"INVALID OPCODE", 7=>"DEVICE NOT AVAILABLE", 8=>"DOUBLE FAULT", 10=>"INVALID TSS", 11=>"SEGMENT NOT PRESENT", 12=>"STACK FAULT", 13=>"GENERAL PROTECTION", 14=>"PAGE FAULT", 16=>"X87 ERROR", 17=>"ALIGNMENT CHECK", 18=>"MACHINE CHECK", 19=>"SIMD ERROR", 21=>"CONTROL PROTECTION", _=>"UNHANDLED VECTOR" };
     log(Error, "idt", format_args!("vector={} error={:#x}", vector, error));

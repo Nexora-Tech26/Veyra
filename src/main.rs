@@ -17,6 +17,7 @@ mod mtrr;
 mod alias;
 mod ramcache;
 mod transition;
+mod continuity;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -1226,6 +1227,93 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     if !actual.same_controls(after){transition_error(transition::Error::Changed);}
     log(Info,"transition",format_args!("unchanged cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} control_mask={:#x} active=false",
         after.cr0,after.cr3,after.cr4,after.efer,after.flags,after.cs,transition::CONTROL_FLAGS));
+    // Audit execution continuity using live descriptor registers and the
+    // detached root. Do not execute the proposed transition or touch CR3.
+    let (live_ip,live_sp):(u64,u64);
+    asm!("lea {ip}, [rip + 2f]","mov {sp}, rsp","2:",ip=out(reg)live_ip,sp=out(reg)live_sp,
+        options(nomem,nostack,preserves_flags));
+    let live_regs=continuity_registers();
+    let resource=|kind|layout.ranges().iter().find(|r|r.kind==kind).copied().unwrap();
+    let gdt_r=resource(Kind::Gdt);
+    let idt_r=resource(Kind::Idt);
+    let tss_r=resource(Kind::Tss);
+    let emergency_r=resource(Kind::Emergency);
+    live_regs.validate(gdt_r.start,idt_r.start).unwrap_or_else(|e|continuity_error(e));
+    if (live_regs.gdt,live_regs.idt,live_regs.tr,live_regs.cs,live_regs.ss)!=(gdt_base,idt_base,tr,cs,ss){
+        continuity_error(continuity::Error::DescriptorRegisters);
+    }
+    let headroom=continuity::stack(bounds.base,bounds.top,live_sp,stack::GUARD_BYTES).unwrap_or_else(|e|continuity_error(e));
+    stack::check_guard().unwrap_or_else(|_|continuity_error(continuity::Error::Stack));
+    log(Info,"continuity",format_args!("live rip={:#x} rsp={:#x} stack_base={:#x} stack_top={:#x} headroom={} guard=canary-only gdtr={:#x} gdt_limit={} idtr={:#x} idt_limit={} tr={:#x} cs={:#x} ss={:#x}",
+        live_ip,live_sp,bounds.base,bounds.top,headroom,live_regs.gdt,live_regs.gdtr_limit,live_regs.idt,live_regs.idtr_limit,live_regs.tr,live_regs.cs,live_regs.ss));
+    let lookup=|va:u64|{
+        let old=paging::translate_flags(cr3,five,va,|addr|{
+            if !hierarchy.contains(addr&!4095){return None;}
+            read_entry(addr)
+        })?;
+        let leaf=fresh.lookup(va).ok()??;
+        if cfg!(feature="test-continuity-page")&&va==bounds.top-4096{
+            log(Info,"continuity",format_args!("inject page={:#x} original={:#x} word={:#x}",va,leaf.physical|leaf.permissions,0));
+            return None;
+        }
+        let sr=!old.user||!controls.smap||controls.ac;
+        Some(continuity::Page{physical:old.physical,read:sr,write:sr&&(old.writable||!controls.wp),
+            execute:!old.nx&&(!old.user||!controls.smep),target_physical:leaf.physical,target_flags:leaf.permissions})
+    };
+    let mut claims=0u64;
+    let mut count=0u64;
+    let mut check=|name:&str,start:u64,bytes:u64,role:continuity::Role|{
+        let n=continuity::range(start,bytes,role,lookup).unwrap_or_else(|e|continuity_error(e));
+        log(Info,"continuity",format_args!("range name={} start={:#x} end={:#x} pages={} role={} old=ok target=ok",name,start,start+bytes,n,role.label()));
+        claims+=n;count+=1;
+    };
+    for r in layout.ranges(){check(r.kind.label(),r.start,r.bytes(),continuity::Role::Rw);}
+    check("rip",live_ip,15,continuity::Role::Rx);
+    let [vectors,common,exception,report]=fault::continuity_symbols();
+    check("vector_table",vectors,2048,continuity::Role::Ro);
+    for (name,addr) in [("common",common),("exception",exception),("report",report)]{
+        check(name,addr,15,continuity::Role::Rx);
+    }
+    // Raw byte copies only from the verified retained descriptor regions.
+    let read_u64=|addr:u64|{let mut b=[0u8;8];for (i,v) in b.iter_mut().enumerate(){*v=core::ptr::read_volatile((addr+i as u64)as *const u8);}u64::from_le_bytes(b)};
+    let mut gdt_words=[0u64;5];
+    for (i,w) in gdt_words.iter_mut().enumerate(){*w=read_u64(gdt_r.start+i as u64*8);}
+    continuity::gdt(gdt_words,tss_r.start).unwrap_or_else(|e|continuity_error(e));
+    log(Info,"continuity",format_args!("gdt words={:#018x},{:#018x},{:#018x},{:#018x},{:#018x} busy_tss={:#x}",gdt_words[0],gdt_words[1],gdt_words[2],gdt_words[3],gdt_words[4],tss_r.start));
+    let mut tss_copy=[0u8;104];
+    for (i,v) in tss_copy.iter_mut().enumerate(){*v=core::ptr::read_volatile((tss_r.start+i as u64)as *const u8);}
+    for (i,w) in tss_copy.chunks_exact(8).enumerate(){
+        log(Info,"continuity",format_args!("tss_word offset={} value={:#018x}",i*8,u64::from_le_bytes(w.try_into().unwrap())));
+    }
+    continuity::tss(&tss_copy,emergency_r.end).unwrap_or_else(|e|continuity_error(e));
+    log(Info,"continuity",format_args!("tss base={:#x} bytes=104 ist1={:#x} emergency_base={:#x} iomap=104 rsp_slots=zero other_ist=zero",tss_r.start,emergency_r.end,emergency_r.start));
+    let mut gate_pages=0;
+    let mut previous=0;
+    for index in 0..256u16{
+        let addr=idt_r.start+16*u64::from(index);
+        let mut lo=read_u64(addr);
+        let hi=read_u64(addr+8);
+        let expect=read_u64(vectors+8*u64::from(index));
+        if cfg!(feature="test-continuity-gate")&&index==255{
+            log(Info,"continuity",format_args!("inject gate={} original={:#x} word={:#x}",index,lo,lo^(1<<45)));
+            lo^=1<<45;
+        }
+        let addr=continuity::gate(index,lo,hi,expect).unwrap_or_else(|e|continuity_error(e));
+        if addr<=previous{continuity_error(continuity::Error::VectorOrder);}
+        previous=addr;
+        gate_pages+=continuity::range(addr,15,continuity::Role::Rx,lookup).unwrap_or_else(|e|continuity_error(e));
+        log(Info,"continuity",format_args!("gate index={} lo={:#018x} hi={:#018x} target={:#x} vector={:#x} ist={}",index,lo,hi,addr,expect,if index==8{1}else{0}));
+    }
+    // The guard remains mapped by the current PE-wide RW policy. The
+    // recovery trampoline has not been made executable/installed yet.
+    // These are explicit activation blockers, even with a clean CPU plan.
+    core::mem::drop(check);
+    let post_regs=continuity_registers();
+    let post_state=transition_state();
+    if post_regs!=live_regs||!actual.same_controls(post_state){continuity_error(continuity::Error::Changed);}
+    log(Info,"continuity",format_args!("audit=ok ranges={} page_claims={} gates=256 gate_page_claims={} guard_mapped=true guard_canary=ok inherited_root={:#x} detached_root={:#x} cpu_blockers={:#x} recovery=planned-only activation_blocked=true active=false",
+        count,claims,gate_pages,cr3,candidate_root,plan.blockers));
+    log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=not-installed ap_quiescence=unverified guard_unmap=pending"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
@@ -1439,7 +1527,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00076_READY\r\n");
+    serial(b"\r\nVEYRA_PART00077_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1689,5 +1777,23 @@ unsafe fn transition_state()->transition::State{
 fn transition_error(e:transition::Error)->!{
     log(Error,"transition",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR TRANSITION_PREFLIGHT\r\n");
+    stop()
+}
+
+
+unsafe fn continuity_registers()->continuity::Registers {
+    let (mut g,mut i)=([0u8;10],[0u8;10]);
+    let (tr,cs,ss):(u16,u16,u16);
+    asm!("sgdt [{}]",in(reg)g.as_mut_ptr(),options(nostack,preserves_flags));
+    asm!("sidt [{}]",in(reg)i.as_mut_ptr(),options(nostack,preserves_flags));
+    asm!("str {0:x}",out(reg)tr,options(nomem,nostack,preserves_flags));
+    asm!("mov {0:x}, cs",out(reg)cs,options(nomem,nostack,preserves_flags));
+    asm!("mov {0:x}, ss",out(reg)ss,options(nomem,nostack,preserves_flags));
+    continuity::Registers{gdt:u64::from_le_bytes(g[2..].try_into().unwrap()),gdtr_limit:u16::from_le_bytes(g[..2].try_into().unwrap()),
+        idt:u64::from_le_bytes(i[2..].try_into().unwrap()),idtr_limit:u16::from_le_bytes(i[..2].try_into().unwrap()),tr,cs,ss}
+}
+fn continuity_error(e:continuity::Error)->! {
+    log(Error,"continuity",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR CONTINUITY\r\n");
     stop()
 }

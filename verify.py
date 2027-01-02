@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00076_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00076_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00077_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00077_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00076_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00077_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00076_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00077_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00076_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00077_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -1010,3 +1010,60 @@ after=unique(r"\[transition\] unchanged cr0=(0x[0-9a-f]+) cr3=(0x[0-9a-f]+) cr4=
 a0,a3,a4,ae,af,acs,amask=map(lambda x:int(x,16),after)
 assert (a0,a3,a4,ae,acs,amask)==(s0,s3,s4,se,scs,mask) and (sf^af)&mask==0
 assert log.index("[ram-cache] preflight=checked")<log.index("[transition] caps")<log.index("[transition] globals")<log.index(expected_plan)<log.index("[transition] unchanged")<log.index("[pmm] regions=")
+
+# Actual BSP live context and IDT gates, checked against the independently
+# reconstructed candidate image leaves. These are page claims, not unique pages.
+live_ctx=unique(r"\[continuity\] live rip=(0x[0-9a-f]+) rsp=(0x[0-9a-f]+) stack_base=(0x[0-9a-f]+) stack_top=(0x[0-9a-f]+) headroom=(\d+) guard=canary-only gdtr=(0x[0-9a-f]+) gdt_limit=(\d+) idtr=(0x[0-9a-f]+) idt_limit=(\d+) tr=(0x[0-9a-f]+) cs=(0x[0-9a-f]+) ss=(0x[0-9a-f]+)")
+rip,sp,sbase,stop,headroom,gd,gdlim,idb,idlim,task,code_seg,stack_seg=map(lambda x:int(x,0),live_ctx)
+assert (sbase,stop)==objects["stack"] and sbase+4096<=sp<stop and sp%16==0
+assert headroom==sp-sbase-4096 and headroom>=16384
+assert (gd,gdlim,idb,idlim,task,code_seg,stack_seg)==(objects["gdt"][0],39,objects["idt"][0],4095,24,8,16)
+leaf_by_va=dict(all_leaves)
+def check_live_range(a,z,role):
+    assert a<z
+    start=a&~4095;end=(z+4095)&~4095
+    flags={"rx":1,"ro":1|(1<<63),"rw":3|(1<<63)}[role]
+    for v in range(start,end,4096):assert leaf_by_va[v]==v|flags,(hex(v),role)
+    return (end-start)//4096
+regions=re.findall(r"\[continuity\] range name=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) role=(rx|rw|ro) old=ok target=ok",log)
+assert len(regions)==14
+rnames={};claim_count=0
+for name,a,z,n,role in regions:
+    a,z,n=int(a,16),int(z,16),int(n)
+    assert name not in rnames
+    rnames[name]=(a,z,role)
+    claim_count+=n
+    assert n==check_live_range(a,z,role)
+for name,(a,z) in objects.items():assert rnames[name]==(a,z,"rw")
+assert rnames["rip"]==(rip,rip+15,"rx")
+va,vz,vrole=rnames["vector_table"]
+assert vz-va==2048 and vrole=="ro"
+for name in ("common","exception","report"):
+    a,z,role=rnames[name];assert z-a==15 and role=="rx"
+rawg=unique(r"\[continuity\] gdt words=(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+) busy_tss=(0x[0-9a-f]+)")
+g0,g1,g2,g3,g4,tssbase=map(lambda x:int(x,16),rawg)
+assert tssbase==objects["tss"][0] and g0==0
+assert g1&~(1<<40)==0x00af9a000000ffff and g2&~(1<<40)==0x00cf92000000ffff
+assert g3==103|((tssbase&0xffffff)<<16)|(0x8b<<40)|(((tssbase>>24)&255)<<56) and g4==tssbase>>32
+tssrows=re.findall(r"\[continuity\] tss_word offset=(\d+) value=(0x[0-9a-f]+)",log)
+assert [int(a) for a,w in tssrows]==list(range(0,104,8))
+rawt=b"".join(int(w,16).to_bytes(8,"little") for a,w in tssrows)
+et=objects["emergency"][1]
+assert rawt[:36]==bytes(36) and int.from_bytes(rawt[36:44],"little")==et and rawt[44:102]==bytes(58) and int.from_bytes(rawt[102:],"little")==104
+assert f"[continuity] tss base={tssbase:#x} bytes=104 ist1={et:#x} emergency_base={objects['emergency'][0]:#x} iomap=104 rsp_slots=zero other_ist=zero" in log
+gates=re.findall(r"\[continuity\] gate index=(\d+) lo=(0x[0-9a-f]+) hi=(0x[0-9a-f]+) target=(0x[0-9a-f]+) vector=(0x[0-9a-f]+) ist=(\d+)",log)
+assert len(gates)==256
+gc=0;last=0
+for j,row in enumerate(gates):
+    idx,low,high,tgt,vec,ist=map(lambda x:int(x,0),row)
+    assert idx==j and tgt==vec and tgt>last and ist==(1 if j==8 else 0)
+    last=tgt
+    assert low==(vec&65535)|(8<<16)|(ist<<32)|(0x8e<<40)|((vec&0xffff0000)<<32)
+    assert high==vec>>32
+    gc+=check_live_range(tgt,tgt+15,"rx")
+assert leaf_by_va[sbase]==sbase|3|(1<<63)
+expected_cont=f"[continuity] audit=ok ranges=14 page_claims={claim_count} gates=256 gate_page_claims={gc} guard_mapped=true guard_canary=ok inherited_root={cr3:#x} detached_root={ab:#x} cpu_blockers={b:#x} recovery=planned-only activation_blocked=true active=false"
+assert log.count(expected_cont)==1
+assert "[continuity] recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=not-installed ap_quiescence=unverified guard_unmap=pending" in log
+assert log.index("[transition] unchanged")<log.index("[continuity] live")<log.index("[continuity] range")<log.index("[continuity] gate index=255")<log.index(expected_cont)<log.index("[pmm] regions=")
+assert "[continuity] inject" not in log
