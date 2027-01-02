@@ -104,15 +104,18 @@ jobs:
       - run: ./boot.sh --test-trampoline-observation
       - run: ./boot.sh --test-topology-id
       - run: ./boot.sh --test-topology-possible
+      - run: ./boot.sh --test-mp-unavailable
+      - run: ./boot.sh --test-mp-id
+      - run: ./boot.sh --test-mp-wire
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00080-AMD64
+          name: Veyra-Part00081-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00080-AMD64.iso
+            out/Veyra-Part00081-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -175,6 +178,9 @@ jobs:
             out/trampoline-observation-rejected.log
             out/topology-id.log
             out/topology-possible.log
+            out/mp-unavailable.log
+            out/mp-id.log
+            out/mp-wire-rejected.log
             out/panic.*
             out/ud.*
             out/bp.*

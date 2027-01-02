@@ -138,7 +138,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             stop()
         }
     };
-    let extent=image::Image::decode(&wire[boot::IMAGE_OFFSET..]).unwrap_or_else(|e|image_error(e));
+    let extent=image::Image::decode(&wire[boot::IMAGE_OFFSET..boot::MP_OFFSET]).unwrap_or_else(|e|image_error(e));
     if let Err(e)=extent.check_retained(|base,bytes|info.check_retained_range(base,bytes).is_ok()) {
         image_error(e)
     }
@@ -202,6 +202,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"entry",format_args!("entry_wire=ok addr={:#x} bytes={} version={} abi=win64 storage=image-static consumed",address,size,version));
     log(Info,"handoff",format_args!("abi={} header_bytes={} map_bytes={} stride={} descriptor_version={} checksum={:#010x} exit_attempt={} map_addr={:#x} capacity={} owner=image-static verified",
         boot::HANDOFF_ABI,boot::HANDOFF_SIZE,info.map.len(),info.stride,info.descriptor_version,info.checksum,info.exit_attempt,info.map.as_ptr() as u64,backing.len()));
+    let mp_checksum_at=boot::MP_OFFSET+boot::mp::CHECKSUM;
+    let mp_receipt=u32::from_le_bytes(wire[mp_checksum_at..mp_checksum_at+4].try_into().unwrap());
+    log(Info,"mp",format_args!("decoded state={} status={:#x} total={} enabled={} who={} bytes={} checksum={:#010x}",
+        info.mp.state,info.mp.status,info.mp.total,info.mp.enabled,info.mp.who,boot::mp::BYTES,mp_receipt));
+    for (i,p) in info.mp.records().iter().enumerate(){
+        log(Info,"mp",format_args!("decoded index={} id={} flags={:#x}",i,p.id,p.flags));
+    }
     let fw=&info.firmware;
     log(Info,"handoff",format_args!("firmware_wire=ok bytes={} vendor_bytes={} revision={:#010x} tables={} acpi_guid={} rsdp={:#x} smbios_guid={} entry={:#x}",
         boot::FIRMWARE_BYTES,fw.vendor_len(),fw.revision,fw.tables,fw.system.acpi.0,fw.system.acpi.1,fw.system.smbios.0,fw.system.smbios.1));
@@ -271,7 +278,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
     let (lo, hi): (u32, u32);
-    asm!("rdmsr", in("ecx") 0xc0000080u32, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
+    asm!("rdmsr", in("ecx") 0xc0000081u32, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
     let efer = ((hi as u64) << 32) | lo as u64;
     log(Info, "cpu", format_args!("CR0={:#x} CR3={:#x} CR4={:#x} EFER={:#x}", cr0, cr3, cr4, efer));
     log(Info, "cpu", format_args!("PE={} PG={} PAE={} LMA={} NXE={} LA57={}", cr0 & 1 != 0, cr0 & (1<<31) != 0, cr4 & (1<<5) != 0, efer & (1<<10) != 0, efer & (1<<11) != 0, cr4 & (1<<12) != 0));
@@ -1459,6 +1466,11 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         topology_gate.blockers,cpu_inventory.entries().len(),topology_gate.enabled,topology_gate.online,
         topology_gate.disabled,topology_gate.id,topology_gate.bsp_matches,topology_gate.logical_max,
         topology_gate.level_max,topology_gate.blockers==0,plan.blockers));
+    let mp_gate=info.mp.compare(cpu_roots_ok&&cpu_inventory.complete&&!cpu_inventory.invalid,
+        cpu_inventory.entries().iter().map(|e|(e.id,e.flags&1!=0)),topology_gate.id);
+    log(Info,"mp",format_args!("gate blockers={:#x} matched={} madt_records={} firmware_eligible={} topology_blockers={:#x} combined_single_cpu_eligible={} ap_quiescence=unverified activation_blocked=true active=false",
+        mp_gate.blockers,mp_gate.matched,mp_gate.madt_count,mp_gate.blockers==0,topology_gate.blockers,
+        mp_gate.blockers==0&&topology_gate.blockers==0));
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1677,7 +1689,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00080_READY\r\n");
+    serial(b"\r\nVEYRA_PART00081_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1919,7 +1931,7 @@ unsafe fn transition_state()->transition::State{
     asm!("mov {}, cr0",out(reg) cr0,options(nomem,nostack,preserves_flags));
     asm!("mov {}, cr3",out(reg) cr3,options(nomem,nostack,preserves_flags));
     asm!("mov {}, cr4",out(reg) cr4,options(nomem,nostack,preserves_flags));
-    asm!("rdmsr",in("ecx") 0xc0000080u32,out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
+    asm!("rdmsr",in("ecx") 0xc0000081u32,out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
     asm!("pushfq","pop {}",out(reg) flags,options(preserves_flags));
     asm!("mov {0:x}, cs",out(reg) cs,options(nomem,nostack,preserves_flags));
     transition::State{cr0,cr3,cr4,efer:(hi as u64)<<32|lo as u64,flags,cs}

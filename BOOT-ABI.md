@@ -1,15 +1,15 @@
-# Velix loader handoff ABI v5 (Part 00069)
+# Velix loader handoff ABI v6 (Part 00081)
 
 The loader encodes the header only after successful UEFI ExitBootServices.
 The kernel decodes it and verifies its map before making a native BootInfo v2.
 All integers are unsigned little-endian, offsets are byte offsets, and the
-header is exactly 272 bytes. There is no Rust/C struct layout dependency.
+packet is exactly 3384 bytes. There is no Rust/C struct layout dependency.
 
 | Offset | Size | Meaning |
 |---:|---:|---|
 | 0 | 8 | ASCII VELIXHOF |
-| 8 | 2 | ABI version = 5 |
-| 10 | 2 | Header bytes = 272 |
+| 8 | 2 | ABI version = 6 |
+| 10 | 2 | Packet bytes = 3384 |
 | 12 | 4 | Flags = 1 (bit 0: ExitBootServices succeeded; other bits zero) |
 | 16 | 4 | Memory-map bytes, nonzero and at most 128 KiB |
 | 20 | 4 | EFI descriptor stride, at least 40, multiple of 8 |
@@ -52,6 +52,18 @@ header is exactly 272 bytes. There is no Rust/C struct layout dependency.
 | 260 | 4 | Image code type = EfiLoaderCode (1) |
 | 264 | 4 | Image data type = EfiLoaderData (2) |
 | 268 | 4 | FNV-1a checksum of bytes 240–267 inclusive |
+| 272 | 8 | MP extension magic VELIXMP1 |
+| 280 | 2 | MP extension version = 1 |
+| 282 | 2 | MP extension bytes = 3112 |
+| 284 | 4 | State: 0 unavailable, 1 valid, 2 call error, 3 malformed, 4 observed change |
+| 288 | 2 | Total processor records, 1–256 when valid |
+| 290 | 2 | Enabled processor count |
+| 292 | 2 | WhoAmI index, 65535 when invalid/unavailable |
+| 294 | 2 | Reserved zero |
+| 296 | 8 | Raw EFI status, nonzero only for unavailable/call error |
+| 304 | 3072 | 256 little-endian records, each u64 ProcessorId + u32 flags; unused records all zero |
+| 3376 | 4 | FNV-1a checksum of bytes 272–3375 inclusive |
+| 3380 | 4 | Reserved zero |
 
 The decoder rejects incorrect length, signatures, versions, flags, reserved
 bits, invalid revisions and attempt counts. The map byte count must be an
@@ -83,7 +95,7 @@ For now storage remains static inside the EFI image (128 KiB). The kernel constr
 a slice only from the known local buffer, never from wire-provided addresses.
 This does not establish a general external-loader pointer contract or prove
 identity mapping independently. The checksum is an accidental corruption
-check, not cryptographic authentication. ABI v1 through v4 are historical and are rejected by this decoder.
+check, not cryptographic authentication. ABI v1 through v5 are historical and are rejected by this decoder.
 
 CI covers exact offsets, malformed versions/flags/lengths/checksums, capacity,
 null/misaligned/overflowing/mismatched addresses and loader coverage gaps or
@@ -95,15 +107,15 @@ are absent from the published ISO.
 ## Kernel entry ABI v1 (Part 00055)
 
 The EFI loader implementation lives in `src/loader.rs`. After a successful
-ExitBootServices, it clears IF and DF and publishes the packet (272 bytes as of Part 59) into
+ExitBootServices, it clears IF and DF and publishes the packet (3384 bytes as of Part 81) into
 16-byte-aligned static storage, then calls the non-returning, named
 `velix_entry` function with explicit AMD64 Microsoft x64 ("win64") ABI:
 
 | Register | Type | Meaning |
 |---|---|---|
 | RCX | u64 | Identity-mapped address of the published packet |
-| RDX | u64 | Packet byte count, exactly 272 |
-| R8 | u64 | Entry protocol version, exactly 1 (independent of wire ABI v5) |
+| RDX | u64 | Packet byte count, exactly 3384 |
+| R8 | u64 | Entry protocol version, exactly 1 (independent of wire ABI v6) |
 
 The caller follows the Win64 stack alignment and shadow-space convention.
 The storage state transitions once from empty to writing to ready to
@@ -448,3 +460,8 @@ Wire ABI remains v5 (272 bytes). Separate temporary Win64 trampoline contract: R
 ## Part 00080 — BSP topology gate
 
 Wire ABI remains v5 (272 bytes). Strict MADT census includes all type 0 and type 9 processor entries, checks duplicate UID/ID, reserved flags, bounds and consistent root discovery. Each record has kind, full UID, APIC ID and flags. CPUID leaf 1 and bounded structured topology plus IA32_APIC_BASE and enabled x2APIC ID supply read-only BSP identity evidence. Gate blockers: 1=root discovery, 2=record inventory, 4=APIC/BSP prerequisites, 8=identity disagreement, 16=not exactly one enabled processor record, 32=CPUID capacity or topology disagreement. An online-capable or disabled extra entry blocks eligibility. Single-CPU eligibility is diagnostic only; not AP quiescence or a switch authorization. No hardware controls or AP state are changed.
+
+
+## Part 00081 — MP Services snapshot
+
+Wire ABI v6, 3384 bytes, with unchanged Win64 entry ABI v1. The entry slot including its state byte and padding is 3392 bytes. The loader calls only the PI MP Services query functions before the first GetMemoryMap; even stale-key retry must never repeat them. The 3112-byte extension retains only counts, caller index, raw EFI error and bounded ID/status records, with a second full record pass and repeated counts/index. The kernel rejects malformed/checksum-corrupt wire data before startup, but an explicitly unavailable/inconsistent firmware snapshot (empty payload) permits inherited-root boot and blocks the MP eligibility gate. Gate bits: 1=unavailable, 2=MADT invalid/count mismatch, 4=ID/enabled mismatch, 8=BSP identity mismatch, 16=unhealthy enabled processor, 32=not sole enabled processor. Combined eligibility additionally requires Part 80 topology eligibility; no transition is authorized. The snapshot describes observations during firmware boot, not atomic post-exit AP quiescence. Refer to the PI protocol definitions in EDK II MpService.h.

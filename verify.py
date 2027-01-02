@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00080_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00080_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00081_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00081_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00080_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00081_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00080_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00081_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -214,15 +214,15 @@ checks = im.crop((x,y+153*s,x+288*s,y+170*s))
 assert list(checks.getdata()).count((87,230,191)) > 20*s*s
 assert list(checks.getdata()).count((167,186,212)) > 20*s*s
 
-# Wire ABI v5 reconstructs BootInfo and firmware snapshot.
-abi = re.findall(r"\[handoff\] abi=5 header_bytes=272 map_bytes=(\d+) stride=(\d+) descriptor_version=1 checksum=(0x[0-9a-f]{8}) exit_attempt=([123]) map_addr=(0x[0-9a-f]+) capacity=(\d+) owner=image-static verified",log)
+# Wire ABI v6 reconstructs BootInfo and firmware snapshot.
+abi = re.findall(r"\[handoff\] abi=6 header_bytes=3384 map_bytes=(\d+) stride=(\d+) descriptor_version=1 checksum=(0x[0-9a-f]{8}) exit_attempt=([123]) map_addr=(0x[0-9a-f]+) capacity=(\d+) owner=image-static verified",log)
 assert len(abi)==1,abi
 size,stride,wire_checksum,wire_attempt,map_addr,capacity=abi[0]
 assert int(map_addr,16)>0 and int(map_addr,16)%8==0
 assert int(capacity)==128*1024 and int(size)<=int(capacity)
 assert int(size)==int(entries)*int(stride) and wire_checksum==checksum and wire_attempt==attempt
 assert f"BootInfo v2 map_bytes={size} stride={stride}" in log
-assert log.index("[handoff] map_preflight=ok") < log.index("[handoff] abi=5") < log.index("[progress] completed=0/7")
+assert log.index("[handoff] map_preflight=ok") < log.index("[handoff] abi=6") < log.index("[progress] completed=0/7")
 
 # Wire-decoded firmware snapshot must agree with the subsequent discovery log.
 snap = re.findall(r"\[handoff\] firmware_wire=ok bytes=112 vendor_bytes=(\d+) revision=(0x[0-9a-f]{8}) tables=(\d+) acpi_guid=([12]) rsdp=(0x[0-9a-f]+) smbios_guid=([23]) entry=(0x[0-9a-f]+)",log)
@@ -231,7 +231,7 @@ vendor_len,rev,count,acpi,rsdp,smbios,entry=snap[0]
 assert 0<int(vendor_len)<=64 and int(count)>0
 assert re.search(rf"\[firmware\] vendor=\[.+?\] revision={rev} tables={count} truncated=false",log)
 assert f"[tables] scanned={min(int(count),4096)} acpi_guid={acpi} rsdp={rsdp} smbios_guid={smbios} entry={entry}" in log
-assert log.index("[handoff] abi=5") < log.index("[handoff] firmware_wire=ok") < log.index("[progress] completed=0/7")
+assert log.index("[handoff] abi=6") < log.index("[handoff] firmware_wire=ok") < log.index("[progress] completed=0/7")
 
 # The reconstructed framebuffer must agree with the actual QEMU screen.
 fb = re.findall(r"\[handoff\] framebuffer_wire=ok bytes=64 width=(\d+) height=(\d+) pitch=(\d+) format=(RGBX|BGRX|MASK32|MASK16) used_bytes=(\d+)",log)
@@ -244,14 +244,14 @@ assert log.index("[handoff] firmware_wire=ok") < log.index("[handoff] framebuffe
 
 # Entry v1 is a separate ABI from the v5 wire packet. The published address
 # must be 16-byte aligned, match the consumed address, and not overlap the map.
-published=re.findall(r"\[entry\] published addr=(0x[0-9a-f]+) bytes=272 version=1",log)
-consumed=re.findall(r"\[entry\] entry_wire=ok addr=(0x[0-9a-f]+) bytes=272 version=1 abi=win64 storage=image-static consumed",log)
+published=re.findall(r"\[entry\] published addr=(0x[0-9a-f]+) bytes=3384 version=1",log)
+consumed=re.findall(r"\[entry\] entry_wire=ok addr=(0x[0-9a-f]+) bytes=3384 version=1 abi=win64 storage=image-static consumed",log)
 assert len(published)==1 and published==consumed,(published,consumed)
 packet_addr=int(published[0],16)
 assert packet_addr>0 and packet_addr%16==0
 map_start=int(map_addr,16)
-assert packet_addr+272<=map_start or packet_addr>=map_start+int(capacity)
-assert log.index("[handoff] map_preflight=ok") < log.index("[entry] published") < log.index("[entry] entry_wire=ok") < log.index("[handoff] abi=5")
+assert packet_addr+3384<=map_start or packet_addr>=map_start+int(capacity)
+assert log.index("[handoff] map_preflight=ok") < log.index("[entry] published") < log.index("[entry] entry_wire=ok") < log.index("[handoff] abi=6")
 
 # The BSP must switch from the firmware stack into the independent static
 # 256 KiB range, including the reserved low canary page.
@@ -265,16 +265,16 @@ final=int(end[0],16)
 assert base%4096==0 and top-base==262144 and (base,top)==(lo,hi)
 assert old>0 and not base<=old<top
 assert all(base+4096<=sp<top and sp%16==0 for sp in (new,final))
-assert top<=packet_addr or base>=packet_addr+272
+assert top<=packet_addr or base>=packet_addr+3384
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00080_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00081_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
 registered=re.findall(r"\[resources\] region=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d+) alignment=(\d+) owner=image-static",log)
-expected={"map":(131072,8),"entry":(288,16),"stack":(262144,4096),"heap":(65536,4096),
+expected={"map":(131072,8),"entry":(3392,16),"stack":(262144,4096),"heap":(65536,4096),
           "emergency":(16384,16),"idt":(4096,16),"gdt":(40,8),"tss":(104,1),"page_tables":(262144,4096)}
 assert len(registered)==len(expected)
 objects={}
@@ -1236,3 +1236,64 @@ elif mode=="topology-possible":assert tblock&16 and on==1 and nvcpu==1
 elif nvcpu>1:assert tblock&16 and en==nvcpu
 else:assert tblock==0 and bspmatch==1,gate80
 assert log.index("[trampoline] audit=ok")<log.index("[cpu-topology] cpu max=")<log.index(gate80)<log.index("[continuity] recovery")<log.index("[pmm] regions=")
+
+# Reconstruct the pointer-free MP wire region independently from loader
+# receipts and guest readback. The real firmware inventory is captured
+# once, before the final memory map/any ExitBootServices attempt.
+def mp_phase(name):
+    state,status,total,en,who,nbytes,receipt=map(lambda x:int(x,0),unique(rf"\[mp\] {name} state=(\d+) status=(0x[0-9a-f]+) total=(\d+) enabled=(\d+) who=(\d+) bytes=(\d+) checksum=(0x[0-9a-f]+)"))
+    rows80=[tuple(int(x,0) for x in row) for row in re.findall(rf"\[mp\] {name} index=(\d+) id=(\d+) flags=(0x[0-9a-f]+)",log)]
+    assert nbytes==3112 and [i for i,_,_ in rows80]==list(range(total))
+    if state==1:
+        assert status==0 and 1<=en<=total<=256 and who<total
+        assert len({pid for _,pid,f in rows80})==total and all(pid<0xffffffff and f&~7==0 for _,pid,f in rows80)
+        assert en==sum(bool(f&2) for _,_,f in rows80)
+        assert [i for i,_,f in rows80 if f&1]==[who] and rows80[who][2]&2
+    else:
+        assert state in (0,2,3,4) and bool(status)==(state in (0,2)) and (total,en,who)==(0,0,65535)
+    wire80=bytearray(3104)
+    struct.pack_into("<8sHHIHHHHQ",wire80,0,b"VELIXMP1",1,3112,state,total,en,who,0,status)
+    for i,pid,f in rows80:struct.pack_into("<QI",wire80,32+12*i,pid,f)
+    v=0x811c9dc5
+    for byte in wire80:v=((v^byte)*0x01000193)&0xffffffff
+    assert receipt==v,(name,hex(receipt),hex(v))
+    return (state,status,total,en,who,receipt,rows80)
+capture81=mp_phase("capture")
+publish81=mp_phase("publish")
+decoded81=mp_phase("decoded")
+assert publish81==decoded81
+assert capture81[0]==1 and capture81[2:4]==(nvcpu,nvcpu),capture81
+assert all(f&4 for _,_,f in capture81[6])
+assert {pid for _,pid,_ in capture81[6]}=={e[2] for e in actual_entries}
+assert capture81[6][capture81[4]][1]==(raw_ebx>>24 if not xread and full is None else xid if xread else full)
+if mode=="mp-unavailable":
+    assert log.count("[mp] inject unavailable original_state=1")==1
+    assert publish81[:5]==(0,0x800000000000000e,0,0,65535)
+elif mode=="mp-id":
+    orig,viewid=map(int,unique(r"\[mp\] inject bsp_id original=(\d+) view=(\d+)"))
+    assert capture81[6]==[(0,orig,7)] and publish81[6]==[(0,viewid,7)] and viewid==orig^1
+    assert publish81[:5]==capture81[:5]
+else:
+    assert publish81==capture81
+    assert "[mp] inject" not in log
+assert log.index("[mp] capture state=")<log.index("[mp] publish state=")<log.index("[handoff] map_preflight=ok")<log.index("[entry] published")<log.index("[mp] decoded state=")
+if mode=="retry":
+    assert log.index("[mp] publish state=")<log.index("ExitBootServices attempt=1")
+mstate,mstatus,mtotal,men,mwho,msum,mrows=decoded81
+if mstate!=1:
+    mpb,matched,mc=1,0,0
+else:
+    mpb=0;mc=len(entries80);matched=sum(any(pid==e[2] and bool(f&2)==bool(e[3]&1) for _,pid,f in mrows) for e in entries80)
+    if mc!=mtotal or sum(bool(e[3]&1) for e in entries80)!=men:mpb|=2
+    if matched!=mc or matched!=mtotal:mpb|=4
+    if mrows[mwho][1]!=tid:mpb|=8
+    if any(f&2 and not f&4 for _,pid,f in mrows):mpb|=16
+    if (mtotal,men)!=(1,1):mpb|=32
+mpgate=f"[mp] gate blockers={mpb:#x} matched={matched} madt_records={mc} firmware_eligible={tbool(mpb==0)} topology_blockers={tblock:#x} combined_single_cpu_eligible={tbool(mpb==0 and tblock==0)} ap_quiescence=unverified activation_blocked=true active=false"
+assert log.count(mpgate)==1,mpgate
+if mode=="mp-unavailable":assert mpb==1
+elif mode=="mp-id":assert mpb==12
+elif mode=="topology-possible":assert mpb&6==6
+elif nvcpu>1:assert mpb==32 and matched==nvcpu
+elif mode!="topology-id":assert mpb==0
+assert log.index(gate80)<log.index(mpgate)<log.index("[continuity] recovery")<log.index("[pmm] regions=")

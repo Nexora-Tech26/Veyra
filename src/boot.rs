@@ -1,4 +1,6 @@
 //! Versioned loader handoff and memory map validation.
+#[path="mp.rs"]
+pub mod mp;
 pub const CAPACITY: usize = 128 * 1024;
 pub const VERSION: u32 = 2;
 pub const EXIT_LIMIT: u32 = 3;
@@ -206,6 +208,7 @@ fn firmware_boundaries() {
 pub struct BootInfo<'a, F> {
     pub version: u32,
     pub firmware: Firmware,
+    pub mp: mp::Snapshot,
     pub uefi_revision: u32,
     pub exit_attempt: u32,
     pub checksum: u32,
@@ -215,13 +218,14 @@ pub struct BootInfo<'a, F> {
     pub descriptor_version: u32,
 }
 
-// Wire ABI v5: firmware, framebuffer and image snapshots occupy fixed subranges.
-pub const HANDOFF_ABI: u16 = 5;
-pub const HANDOFF_SIZE: usize = 272;
+// Wire ABI v6 extends the fixed packet with the pointer-free MP snapshot.
+pub const HANDOFF_ABI: u16 = 6;
+pub const HANDOFF_SIZE: usize = MP_OFFSET + mp::BYTES;
 pub const FIRMWARE_OFFSET: usize = 64;
 pub const FIRMWARE_BYTES: usize = 112;
 pub const FRAMEBUFFER_OFFSET: usize = FIRMWARE_OFFSET + FIRMWARE_BYTES;
 pub const IMAGE_OFFSET: usize = FRAMEBUFFER_OFFSET + 64;
+pub const MP_OFFSET: usize = IMAGE_OFFSET + 32;
 const HANDOFF_MAGIC: &[u8; 8] = b"VELIXHOF";
 const EXITED_BOOT_SERVICES: u32 = 1;
 const IMAGE_STATIC: u32 = 1; // backing storage retained by the loader image
@@ -289,7 +293,7 @@ impl Handoff {
 
 // Call only after a successful ExitBootServices. No EFI pointers are encoded.
 pub fn encode_handoff(size: usize, stride: usize, descriptor_version: u32,
-    checksum: u32, uefi_revision: u32, exit_attempt: u32, map_addr: u64, map_capacity: usize, firmware: &Firmware)
+    checksum: u32, uefi_revision: u32, exit_attempt: u32, map_addr: u64, map_capacity: usize, firmware: &Firmware, mp_snapshot: &mp::Snapshot)
     -> Result<[u8;HANDOFF_SIZE], Error> {
     let mut wire = Handoff {
         map_bytes: u32::try_from(size).map_err(|_| Error::Layout)?,
@@ -298,6 +302,7 @@ pub fn encode_handoff(size: usize, stride: usize, descriptor_version: u32,
         map_capacity: u32::try_from(map_capacity).map_err(|_| Error::Layout)?,
     }.encode()?;
     firmware.encode_wire(&mut wire[FIRMWARE_OFFSET..FRAMEBUFFER_OFFSET])?;
+    wire[MP_OFFSET..].copy_from_slice(&mp_snapshot.encode().map_err(mp_error)?);
     Ok(wire)
 }
 
@@ -309,6 +314,7 @@ impl<'a,F> BootInfo<'a,F> {
         -> Result<Self, Error> {
         let h = Handoff::decode(wire)?;
         let firmware = Firmware::decode_wire(&wire[FIRMWARE_OFFSET..FRAMEBUFFER_OFFSET])?;
+        let mp = mp::Snapshot::decode(&wire[MP_OFFSET..]).map_err(mp_error)?;
         // Compare with trusted kernel-owned backing, never create a slice
         // from the untrusted address. Only the initialized map prefix is used.
         if h.map_capacity as usize != backing.len() { return Err(Error::Layout); }
@@ -317,11 +323,15 @@ impl<'a,F> BootInfo<'a,F> {
         if map_checksum(map) != h.checksum { return Err(Error::Integrity); }
         map_in_loader(map,h.stride as usize,h.map_addr,h.map_capacity as u64)?;
         Ok(Self {
-            version: VERSION, firmware, uefi_revision: h.uefi_revision,
+            version: VERSION, firmware, mp, uefi_revision: h.uefi_revision,
             exit_attempt: h.exit_attempt, checksum: h.checksum, framebuffer, map,
             stride: h.stride as usize, descriptor_version: h.descriptor_version,
         })
     }
+}
+
+fn mp_error(e:mp::Error)->Error{
+    match e{mp::Error::Layout=>Error::Layout,mp::Error::Checksum=>Error::Integrity,mp::Error::Fields=>Error::Protocol}
 }
 
 #[derive(Debug, PartialEq)]
@@ -516,6 +526,7 @@ mod tests {
         BootInfo {
             version: VERSION,
             firmware: Firmware::capture(0, 0, |_| 0),
+            mp: mp::Snapshot::unavailable(mp::ABSENT,mp::NOT_FOUND),
             uefi_revision: 0x20000,
             exit_attempt: 1,
             checksum: map_checksum(map),
@@ -554,8 +565,8 @@ mod tests {
         let mut fw=Firmware::capture(42,3,|i| [65,66,0][i]);
         fw.system.record(ACPI2,0x1000);
         fw.system.record(SMBIOS3,0x2000);
-        let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144,&fw).unwrap();
-        assert_eq!(&wire[..16], b"VELIXHOF\x05\x00\x10\x01\x01\x00\x00\x00");
+        let wire = encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,2,addr,144,&fw,&mp::Snapshot::unavailable(mp::ABSENT,mp::NOT_FOUND)).unwrap();
+        assert_eq!(&wire[..16], b"VELIXHOF\x06\x00\x38\x0d\x01\x00\x00\x00");
         assert_eq!(&wire[16..28], &[96,0,0,0,48,0,0,0,1,0,0,0]);
         assert_eq!(&wire[32..48], &[0x46,0,2,0,2,0,0,0,2,0,0,0,0,0,0,0]);
         assert_eq!(&wire[48..56], &addr.to_le_bytes());
@@ -565,6 +576,8 @@ mod tests {
         assert_eq!(&wire[104..106], b"AB");
         let boot = BootInfo::from_wire(&wire,&backing.0,None::<()>).unwrap();
         assert_eq!(boot.firmware.label(),"AB");
+        assert_eq!(boot.mp.state,mp::ABSENT);
+        assert_eq!(boot.mp.status,mp::NOT_FOUND);
         assert_eq!(boot.firmware.revision,42);
         assert_eq!(boot.firmware.tables,3);
         assert_eq!((boot.firmware.system.acpi,boot.firmware.system.smbios),((2,0x1000),(3,0x2000)));
@@ -583,7 +596,7 @@ mod tests {
         let mut backing=Backing([0;144]);
         let addr=backing.init();
         let fw=Firmware::capture(0,0,|_|0);
-        let wire=encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,1,addr,144,&fw).unwrap();
+        let wire=encode_handoff(96,48,1,map_checksum(&backing.0[..96]),0x20046,1,addr,144,&fw,&mp::Snapshot::unavailable(mp::ABSENT,mp::NOT_FOUND)).unwrap();
         let decode = |bytes: &[u8], data: &[u8]| {
             BootInfo::from_wire(bytes,data,None::<()>).err()
         };
@@ -609,9 +622,9 @@ mod tests {
         assert_eq!(decode(&wire,&backing.0[..96]),Some(Error::Layout));
         backing.0[48] ^= 1;
         assert_eq!(decode(&wire,&backing.0),Some(Error::Integrity));
-        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1,addr,144,&fw),Err(Error::Layout));
-        assert_eq!(encode_handoff(96,48,1,0,0x20046,0,addr,144,&fw),Err(Error::Protocol));
-        assert_eq!(encode_handoff(96,48,1,0,0x20046,1,addr,48,&fw),Err(Error::Layout));
+        assert_eq!(encode_handoff(usize::MAX,48,1,0,0x20046,1,addr,144,&fw,&mp::Snapshot::unavailable(mp::ABSENT,mp::NOT_FOUND)),Err(Error::Layout));
+        assert_eq!(encode_handoff(96,48,1,0,0x20046,0,addr,144,&fw,&mp::Snapshot::unavailable(mp::ABSENT,mp::NOT_FOUND)),Err(Error::Protocol));
+        assert_eq!(encode_handoff(96,48,1,0,0x20046,1,addr,48,&fw,&mp::Snapshot::unavailable(mp::ABSENT,mp::NOT_FOUND)),Err(Error::Layout));
     }
 
     #[test]

@@ -77,6 +77,19 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
     }
     log(Info,"image",format_args!("captured base={:#x} bytes={} code_type=1 data_type=2 protocol=0x1000",extent.base(),extent.bytes()));
     DISPLAY = screen::locate(services);
+    // Finish all MP protocol calls before the first GetMemoryMap, including
+    // when ExitBootServices later needs a stale-key retry.
+    let mut mp_snapshot=capture_mp(services);
+    log_mp("capture",&mp_snapshot);
+    if cfg!(feature="test-mp-unavailable"){
+        log(Info,"mp",format_args!("inject unavailable original_state={}",mp_snapshot.state));
+        mp_snapshot=boot::mp::Snapshot::unavailable(boot::mp::ABSENT,boot::mp::NOT_FOUND);
+    }
+    #[cfg(feature="test-mp-id")]
+    if let Some((old,new))=mp_snapshot.test_bsp_id(){
+        log(Info,"mp",format_args!("inject bsp_id original={} view={}",old,new));
+    }
+    log_mp("publish",&mp_snapshot);
     let map: Map = core::mem::transmute(*services.add(56 / 8));
     let exit: Exit = core::mem::transmute(*services.add(232 / 8));
     for attempt in 1..=boot::EXIT_LIMIT {
@@ -124,7 +137,7 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
             // The retained map storage stays in the image. Encode its real
             // identity address/capacity, but never trust it as a raw pointer.
             let addr = core::ptr::addr_of!(BUFFER) as u64;
-            let mut wire = match boot::encode_handoff(size,stride,version,checksum,revision,attempt,addr,boot::CAPACITY,&firmware) {
+            let mut wire = match boot::encode_handoff(size,stride,version,checksum,revision,attempt,addr,boot::CAPACITY,&firmware,&mp_snapshot) {
                 Ok(wire) => wire,
                 Err(e) => {
                     log(Error,"handoff",format_args!("Cannot encode ABI: {:?}",e));
@@ -133,7 +146,8 @@ pub unsafe extern "efiapi" fn efi_main(image: usize, table: *const usize) -> ! {
                 }
             };
             wire[boot::FRAMEBUFFER_OFFSET..boot::IMAGE_OFFSET].copy_from_slice(&screen::Screen::encode_wire(DISPLAY));
-            wire[boot::IMAGE_OFFSET..].copy_from_slice(&extent.encode());
+            wire[boot::IMAGE_OFFSET..boot::MP_OFFSET].copy_from_slice(&extent.encode());
+            if cfg!(feature="test-mp-wire"){ wire[boot::MP_OFFSET+32]^=1; }
             if cfg!(feature="test-image-wire") { wire[boot::IMAGE_OFFSET]^=1; }
             // Negative CI image only: corrupt ABI version after successful exit.
             if cfg!(feature = "test-handoff") { wire[8] ^= 1; }
@@ -202,4 +216,44 @@ fn image_error(e:loaded::Error)->! {
     log(Error,"image",format_args!("Rejected loaded image: {:?}",e));
     serial(b"VEYRA_BOOT_ERROR BOOT_IMAGE\r\n");
     stop()
+}
+
+// PI MP Services GUID and function slots, verified against EDK II's
+// MdePkg/Include/Protocol/MpService.h. No dispatch or AP-control function
+// is invoked; no firmware-owned pointers cross the handoff.
+const MP_SERVICES:Guid=Guid([0x05,0xa6,0xdd,0x3f,0x6e,0xa7,0x46,0x4f,0xad,0x29,0x12,0xf4,0x53,0x1b,0x3d,0x08]);
+type LocateMp=unsafe extern "efiapi" fn(*const Guid,usize,*mut *const usize)->usize;
+type MpCount=unsafe extern "efiapi" fn(*const usize,*mut usize,*mut usize)->usize;
+type MpInfo=unsafe extern "efiapi" fn(*const usize,usize,*mut u64)->usize;
+type MpWho=unsafe extern "efiapi" fn(*const usize,*mut usize)->usize;
+unsafe fn capture_mp(services:*const usize)->boot::mp::Snapshot{
+    use boot::mp::*;
+    let locate:LocateMp=core::mem::transmute(*services.add(320/8));
+    let mut p=core::ptr::null();
+    let status=locate(&MP_SERVICES,0,&mut p);
+    if status!=0{return Snapshot::unavailable(ABSENT,status as u64);}
+    if p.is_null()||!p.is_aligned()||[0usize,1,6].iter().any(|&i|*p.add(i)==0){return Snapshot::unavailable(MALFORMED,0);}
+    let count:MpCount=core::mem::transmute(*p);
+    let info:MpInfo=core::mem::transmute(*p.add(1));
+    let who:MpWho=core::mem::transmute(*p.add(6));
+    Snapshot::collect(||{
+        let(mut n,mut en)=(0,0);let r=count(p,&mut n,&mut en);
+        if r==0{Ok((n,en))}else{Err(r as u64)}
+    },||{
+        let mut i=usize::MAX;let r=who(p,&mut i);
+        if r==0{Ok(i)}else{Err(r as u64)}
+    },|i|{
+        // 48-byte aligned buffer includes the newer extended-info union;
+        // query legacy index (no extended flag), retain only ID/status.
+        let mut raw=[0u64;6];let r=info(p,i,raw.as_mut_ptr());
+        if r==0{Ok(Processor{id:raw[0],flags:raw[1] as u32})}else{Err(r as u64)}
+    })
+}
+fn log_mp(phase:&str,s:&boot::mp::Snapshot){
+    let receipt=s.encode().map(|w|u32::from_le_bytes(w[boot::mp::CHECKSUM..boot::mp::CHECKSUM+4].try_into().unwrap())).unwrap_or(0);
+    log(Info,"mp",format_args!("{} state={} status={:#x} total={} enabled={} who={} bytes={} checksum={:#010x}",
+        phase,s.state,s.status,s.total,s.enabled,s.who,boot::mp::BYTES,receipt));
+    for (i,p) in s.records().iter().enumerate(){
+        log(Info,"mp",format_args!("{} index={} id={} flags={:#x}",phase,i,p.id,p.flags));
+    }
 }
