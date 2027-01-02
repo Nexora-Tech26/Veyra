@@ -19,6 +19,7 @@ mod ramcache;
 mod transition;
 mod continuity;
 mod guard;
+mod trampoline;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -1358,14 +1359,58 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         log(Info,"continuity",format_args!("gate index={} lo={:#018x} hi={:#018x} target={:#x} vector={:#x} ist={}",index,lo,hi,addr,expect,if index==8{1}else{0}));
     }
     // The detached guard is absent, but the inherited canary is mapped.
-    // The recovery trampoline and AP quiescence remain explicit gates.
+    // Recovery remains gated; a dry-run follows, not an actual switch.
     core::mem::drop(check);
     let post_regs=continuity_registers();
     let post_state=transition_state();
     if post_regs!=live_regs||!actual.same_controls(post_state){continuity_error(continuity::Error::Changed);}
     log(Info,"continuity",format_args!("audit=ok ranges={} page_claims={} gates=256 gate_page_claims={} guard_mapped=false guard_canary=ok inherited_root={:#x} detached_root={:#x} cpu_blockers={:#x} recovery=planned-only activation_blocked=true active=false",
         count,claims,gate_pages,cr3,candidate_root,plan.blockers));
-    log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=not-installed ap_quiescence=unverified guard_unmap=detached-only"));
+    // Recovery metadata lives in the current audited BSP stack frame. It
+    // remains valid through this dry-run only (not a durable rollback slot).
+    let (start,end)=trampoline::code();
+    let context=trampoline::Context{
+        controls:[post_state.cr0,post_state.cr3,post_state.cr4,post_state.efer,post_state.flags,u64::from(post_state.cs)],
+        width:format.bits(),target:candidate_root,floor:guard.end(),top:bounds.top,start,end,blockers:plan.blockers,
+    };
+    let mut record=trampoline::Record::new(context).unwrap_or_else(|e|trampoline_error(e));
+    let mut observation=trampoline::Observation::default();
+    let record_addr=&record as *const _ as u64;
+    let obs_addr=&observation as *const _ as u64;
+    trampoline::buffers(context,record_addr,obs_addr).unwrap_or_else(|e|trampoline_error(e));
+    let check_tramp=|name:&str,a:u64,bytes:u64,role:continuity::Role|{
+        let n=continuity::range(a,bytes,role,lookup).unwrap_or_else(|_|trampoline_error(trampoline::Error::Mapping));
+        log(Info,"trampoline",format_args!("range name={} start={:#x} end={:#x} pages={} role={} old=ok target=ok",name,a,a+bytes,n,role.label()));
+    };
+    check_tramp("code",start,end-start,continuity::Role::Rx);
+    check_tramp("record",record_addr,trampoline::RECORD_BYTES,continuity::Role::Rw);
+    check_tramp("observation",obs_addr,trampoline::OBS_BYTES,continuity::Role::Rw);
+    let code_hash=trampoline::hash((start..end).map(|a|core::ptr::read_volatile(a as *const u8)));
+    log(Info,"trampoline",format_args!("code start={:#x} end={:#x} bytes={} hash={:#018x} abi=win64",start,end,end-start,code_hash));
+    log(Info,"trampoline",format_args!("pre record={:#x} observation={:#x} floor={:#x} top={:#x} lifetime=stack-dry-run",record_addr,obs_addr,context.floor,context.top));
+    for (i,w) in record.words.iter().enumerate(){log(Info,"trampoline",format_args!("record index={} word={:#018x}",i,w));}
+    if cfg!(feature="test-trampoline-record"){
+        let old=record.words[15];record.words[15]^=1;
+        log(Info,"trampoline",format_args!("inject record index=15 original={:#x} word={:#x}",old,record.words[15]));
+    }
+    record.validate(context).unwrap_or_else(|e|trampoline_error(e));
+    let result=trampoline::probe(&record,&mut observation);
+    for (i,w) in observation.words.iter().enumerate(){log(Info,"trampoline",format_args!("sample index={} word={:#018x}",i,w));}
+    if cfg!(feature="test-trampoline-observation"){
+        let old=observation.words[1];observation.words[1]^=4096;
+        log(Info,"trampoline",format_args!("inject observation index=1 original={:#x} word={:#x}",old,observation.words[1]));
+    }
+    observation.validate(context,&record,record_addr,obs_addr,result).unwrap_or_else(|e|trampoline_error(e));
+    let [_,_,_,entry_sp,return_ip,_,_,_]=observation.words;
+    check_tramp("frame",entry_sp,trampoline::FRAME_BYTES,continuity::Role::Rw);
+    check_tramp("return",return_ip,15,continuity::Role::Rx);
+    let final_state=transition_state();
+    let final_regs=continuity_registers();
+    if !post_state.same_controls(final_state)||post_regs!=final_regs||
+        stack::check_guard().is_err(){trampoline_error(trampoline::Error::Changed);}
+    log(Info,"trampoline",format_args!("audit=ok result={} cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} frame_rsp={:#x} return={:#x} record_unchanged=true guard=ok active=false",
+        result,final_state.cr0,final_state.cr3,final_state.cr4,final_state.efer,final_state.flags,final_state.cs,entry_sp,return_ip));
+    log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
@@ -1583,7 +1628,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00078_READY\r\n");
+    serial(b"\r\nVEYRA_PART00079_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1858,5 +1903,11 @@ fn continuity_error(e:continuity::Error)->! {
 fn guard_error(e:guard::Error)->! {
     log(Error,"guard",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR STACK_GUARD_PLAN\r\n");
+    stop()
+}
+
+fn trampoline_error(e:trampoline::Error)->! {
+    log(Error,"trampoline",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR TRAMPOLINE\r\n");
     stop()
 }

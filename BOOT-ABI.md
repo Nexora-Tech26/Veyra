@@ -438,3 +438,8 @@ Wire ABI remains v5 (272 bytes). Audit actual RIP/RSP, stack headroom and guard 
 ## Part 00078 — detached BSP guard page
 
 Wire ABI remains v5 (272 bytes). Reserve the same exact BSP stack resource but override its low 4 KiB PE data page to nonpresent in candidate mappings. Validate inherited access and physical reservation, exact candidate raw zero and all 63 adjacent usable RW/NX leaves; verify the canary and unchanged active CR3. PMM rejects recycling the physical guard frame without changing accounting. The current inherited root still maps the page. Recovery trampoline and AP quiescence remain activation blockers.
+
+
+## Part 00079 — linked recovery dry-run
+
+Wire ABI remains v5 (272 bytes). Separate temporary Win64 trampoline contract: RCX -> 128-byte, 16-byte-aligned read-only record; RDX -> nonoverlapping 64-byte, 16-byte-aligned observation; RAX=1 iff actual CR3 matches the saved CR3. Record consists of sixteen little-endian u64 words: magic VLTRAMP1, version 1, bytes 128, CR0, raw CR3, CR4, EFER, masked control RFLAGS, CS, target root, usable stack floor/top, linked code start/end, blocker mask, FNV-1a over the preceding 120 bytes. Output words: actual CR0, CR3, CR4, entry RSP, return RIP, record pointer, magic, record checksum. Audit executable code and return bytes, buffer separation and exact 40-byte call frame (return address plus home area), with 16 KiB stack headroom. The assembly contains no register-control writes, stack writes, nested calls or jump to detached root. Record lifetime ends with this dry-run; a persistent recovery mechanism and AP-quiescence gate are future requirements.
