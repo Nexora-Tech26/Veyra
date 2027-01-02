@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00073_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00073_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00074_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00074_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00073_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00074_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00073_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00074_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00073_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00074_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -782,3 +782,82 @@ else:
     audit=f"[device-tree] audit=ok root={ab:#x} tables={n} links={n-1} leaves={total} rx={plan_counts['rx']} ro={plan_counts['ro']} rw={plan_counts['rw']} device_pages={fpages} absent={np-encoded_present} zero_slots={64*512-(n-1)-total} present_digest=0x{combined_present:016x} device_digest=0x{device_digest:016x} arena_digest=0x{combined_digest:016x} cr3_before={cr3:#x} cr3_after={cr3:#x} exact=true active=false"
     assert log.count(readback)==log.count(audit)==1
     assert log.index("[device-pte] encode=ok") < log.index(readback) < log.index(audit) < log.index("[pmm] regions=")
+
+# Path census: a unique physical table can have many incoming virtual
+# paths. Reconstruct physical intersections and cache interpretation from
+# the prior MSR snapshot, and compare the nonshared census to the earlier
+# independent unique-frame inventory. Confirm the injected mirror exactly.
+alias_rows=re.findall(r"\[alias\] overlap va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+) size=(\d+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) selector=(\d+) mtrr_type=(\d+) pat_type=(\d+) effective_type=(\d+) identity=(true|false)",log)
+alias_scan=re.findall(r"\[alias\] scan=ok paths=(\d+) slots=(\d+) absent=(\d+) links=(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) identity_leaves=(\d+) alias_leaves=(\d+) identity_pages=(\d+) alias_pages=(\d+) selector_conflict=(\d+) effective_conflict=(\d+) unresolved=(\d+) candidate_selector=(\d+) candidate_type=(\d+) blocked=(true|false) cr3_before=(0x[0-9a-f]+) cr3_after=(0x[0-9a-f]+) active=false",log)
+assert len(alias_scan)==1 and 0<len(alias_rows)<=32768
+paths,aslots,aabs,alinks,a4,a2,a1,il,al,ip,ap,sc,ec,ur,csel,cty=map(int,alias_scan[0][:16])
+blocked=alias_scan[0][16]=="true"
+assert int(alias_scan[0][17],16)==int(alias_scan[0][18],16)==cr3
+assert csel==candidate_sel and cty==candidate_ty
+assert aslots==paths*512<=8*1024*1024 and alinks+1==paths
+assert aslots==aabs+alinks+a4+a2+a1
+assert paths>=hf and a4>=h4 and a2>=h2 and a1>=h1
+ident=[]; others=[]; select_counts=[0]*8
+count_sc=count_ec=count_ur=0
+last_va=-1
+canonical_bits=12+9*depth
+for row in alias_rows:
+    va,pa,sz,lo,hi,n,sel,mt,pt,eff=(int(v,0) for v in row[:-1])
+    assert va>last_va and va%sz==0 and pa%sz==0 and sz in (4096,2**21,2**30)
+    last_va=va
+    assert va<2**(canonical_bits-1) or va>=2**64-2**(canonical_bits-1)
+    assert pa+sz<=1<<width and lo==max(pa,fbase) and hi==min(pa+sz,fpageend)
+    assert 0<n==(hi-lo)//4096 and 0<=sel<8
+    assert (row[-1]=="true")== (va==pa)
+    if hasmtrr=="true":
+        boundaries={pa}|{x for s,e,t in (vars+fixed_values if fixed_on else vars) for x in (s,e) if pa<x<pa+sz}
+        resolved={mtrr_at(x) for x in boundaries}
+        expected_mt=255 if 255 in resolved else 254 if len(resolved)>1 else next(iter(resolved))
+    else: expected_mt=255
+    expected_pt=pats[sel] if haspat=="true" else 255
+    expected_eff=255
+    if hasmtrr=="true" and cd==nw=="false" and expected_mt in allowed and expected_pt!=255:
+        if expected_pt==6: expected_eff=expected_mt
+        elif expected_pt==expected_mt or (expected_mt==6 and expected_pt in (1,4,5)):expected_eff=expected_pt
+    assert (mt,pt,eff)==(expected_mt,expected_pt,expected_eff)
+    count_sc+=n*(candidate_sel!=255 and sel!=candidate_sel)
+    count_ec+=n*(candidate_ty!=255 and eff!=255 and eff!=candidate_ty)
+    count_ur+=n*(eff==255)
+    if va==pa:
+        ident.append((va,pa,sz,lo,hi,n,sel,mt,pt,eff))
+        select_counts[sel]+=n
+    else: others.append((va,pa,sz,lo,hi,n,sel,mt,pt,eff))
+assert len(ident)==il and len(others)==al and sum(r[5] for r in ident)==ip==fpages
+assert sum(r[5] for r in others)==ap and select_counts==selectors
+assert (count_sc,count_ec,count_ur)==(sc,ec,ur)
+assert blocked==(candidate_sel==255 or ap!=0 or sc!=0 or ec!=0 or ur!=0)
+cursor=fbase
+for r in ident:
+    assert r[3]==cursor
+    cursor=r[4]
+assert cursor==fpageend
+if hasmtrr=="true":
+    expected_identity=[(int(a,16),int(a,16),int(sz),max(int(a,16),fbase),min(int(b,16),fpageend),int(n),int(sel),int(mt),int(pt),int(eff)) for a,b,sz,n,sel,mt,pt,eff in leaf_rows]
+    assert ident==expected_identity
+if os.getenv("VEYRA_TEST_MODE")=="cache-alias":
+    root_inject=re.findall(r"\[alias\] inject root_slot=511 original=(0x[0-9a-f]+) word=(0x[0-9a-f]+)",log)
+    leaf_inject=re.findall(r"\[alias\] inject leaf_va=(0x[0-9a-f]+) original=(0x[0-9a-f]+) word=(0x[0-9a-f]+)",log)
+    assert len(root_inject)==len(leaf_inject)==1
+    old,new=map(lambda x:int(x,16),root_inject[0])
+    assert old&1==0 and new&129==1
+    assert (new&0x000ffffffffff000) in ha
+    inj_va,old,new=map(lambda x:int(x,16),leaf_inject[0])
+    assert old&1==1 and new==old^8
+    assert paths>hf and ap==ip and al==il and blocked and sc>0 and candidate_sel!=255
+    mirror=2**64-2**(12+9*(depth-1))
+    for row,src in zip(others,ident):
+        assert row[0]==mirror|src[0] and row[1:6]==src[1:6]
+        assert row[6]==(src[6]^1 if row[0]==inj_va else src[6])
+    assert inj_va==others[-1][0] and sc==others[-1][5]
+else:
+    assert "[alias] inject" not in log
+    if shared==0:
+        assert (paths,aslots,aabs,alinks,a4,a2,a1)==(hf,hf*512,absent,hf-1,h4,h2,h1)
+    # OVMF's normal QEMU map is identity-only throughout the device.
+    assert ap==al==0
+assert log.index("[device-tree] ") < log.index("[alias] overlap ") < log.index("[alias] scan=ok") < log.index("[pmm] regions=")

@@ -14,6 +14,7 @@ mod fresh;
 mod audit;
 mod fbmap;
 mod mtrr;
+mod alias;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -887,6 +888,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         let cpu=core::arch::x86_64::__cpuid(0);
         log(Info,"mtrr",format_args!("support={} physical_bits={} vendor={:08x}{:08x}{:08x} bsp_only=true",
             mtrr_supported,format.bits(),cpu.ebx,cpu.edx,cpu.ecx));
+        let mut snapshot=None;
         if mtrr_supported {
             let snap=mtrr::Snapshot::capture(format.bits(),|index|{
                 let (lo,hi):(u32,u32);
@@ -935,6 +937,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             if cache_selectors!=cov.selectors||tally.counts.iter().sum::<u64>()+tally.unresolved!=fb.pages(){
                 mtrr_error(mtrr::Error::Range);
             }
+            snapshot=Some(snap);
         }else{
             // No MTRR capability: do not touch architectural MTRR MSRs.
             tally.unresolved=fb.pages();
@@ -1032,9 +1035,72 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             log(Info,"device-pte",format_args!("skipped=no-cache-candidate applied=false"));
             log(Info,"device-tree",format_args!("skipped=no-cache-candidate active=false"));
         }
+        // A unique physical-table census cannot identify aliases produced
+        // by shared incoming links. Revisit every bounded virtual path and
+        // classify ONLY leaves whose physical interval overlaps the device.
+        // Never read framebuffer contents or activate the detached CR3.
+        let candidate=tally.candidate();
+        let mut identity_selectors=[0u64;8];
+        let alias_stats=alias::inspect(root,depth,format.bits(),fb.page_start,fb.page_end,candidate,
+            alias::SLOT_BUDGET,|frame,level|hierarchy.level(frame)==Some(level),
+            |addr,va,level|{
+                let word=core::ptr::read_volatile(addr as *const u64);
+                // CI-only alternate read view: mirror the first root link
+                // into the empty final root slot. This exercises a shared
+                // subtree under an upper-canonical VA. No PTE is modified.
+                if cfg!(feature="test-cache-alias")&&addr==root+4088&&level==depth{
+                    let original=core::ptr::read_volatile(root as *const u64);
+                    assert_eq!(word&1,0);
+                    assert_eq!(original&129,1);
+                    log(Info,"alias",format_args!("inject root_slot={} original={:#018x} word={:#018x}",511,word,original));
+                    return Some(original);
+                }
+                // Toggle PWT in the mirrored leaf that covers the last
+                // framebuffer page, not the actual identity-path leaf.
+                if cfg!(feature="test-cache-alias")&&va>>63!=0&&word&1!=0&&
+                    (level==1||(level<=3&&word&128!=0)){
+                    let size=1u64<<(12+9*(level-1));
+                    let pa=(word&0x000f_ffff_ffff_f000)&!(size-1);
+                    if pa<=fb.page_end-4096&&fb.page_end-4096-pa<size{
+                        log(Info,"alias",format_args!("inject leaf_va={:#x} original={:#018x} word={:#018x}",va,word,word^8));
+                        return Some(word^8);
+                    }
+                }
+                Some(word)
+            },|r|{
+                let mt=snapshot.as_ref().map(|snap|snap.uniform(r.pa,r.pa+r.size).unwrap_or_else(|e|mtrr_error(e)))
+                    .unwrap_or(mtrr::Uniform::Undefined);
+                let pt=pat.map(|p|p.types[r.selector as usize]);
+                let effective=mtrr::effective(mt,pt,cd,nw);
+                if r.identity(){identity_selectors[r.selector as usize]+=r.pages();}
+                log(Info,"alias",format_args!("overlap va={:#x} pa={:#x} size={} start={:#x} end={:#x} pages={} selector={} mtrr_type={} pat_type={} effective_type={} identity={}",
+                    r.va,r.pa,r.size,r.start,r.end,r.pages(),r.selector,mt.code(),pt.unwrap_or(255),effective.unwrap_or(255),r.identity()));
+                effective
+            }).unwrap_or_else(|e|alias_error(e));
+        if identity_selectors!=cov.selectors||(mtrr_supported&&alias_stats.identity_leaves!=tally.leaves){
+            alias_error(alias::Error::Identity{expected:fb.pages(),actual:alias_stats.identity_pages});
+        }
+        // In the non-shared case the path walk must match the earlier
+        // unique-frame census exactly. An injected mirror is deliberately
+        // absent from that earlier, real inventory.
+        if !cfg!(feature="test-cache-alias")&&hs.shared==0&&
+            (alias_stats.paths!=full_count as u64||alias_stats.slots!=hs.slots||
+            alias_stats.absent!=hs.absent||alias_stats.links!=hs.links||alias_stats.leaf4k!=hs.leaf4k||
+            alias_stats.leaf2m!=hs.leaf2m||alias_stats.leaf1g!=hs.leaf1g){
+            alias_error(alias::Error::Budget);
+        }
+        let after:u64;
+        asm!("mov {}, cr3",out(reg)after,options(nomem,nostack,preserves_flags));
+        if after!=cr3{alias_error(alias::Error::ActiveRootChanged);}
+        log(Info,"alias",format_args!("scan=ok paths={} slots={} absent={} links={} leaf4k={} leaf2m={} leaf1g={} identity_leaves={} alias_leaves={} identity_pages={} alias_pages={} selector_conflict={} effective_conflict={} unresolved={} candidate_selector={} candidate_type={} blocked={} cr3_before={:#x} cr3_after={:#x} active=false",
+            alias_stats.paths,alias_stats.slots,alias_stats.absent,alias_stats.links,alias_stats.leaf4k,alias_stats.leaf2m,alias_stats.leaf1g,
+            alias_stats.identity_leaves,alias_stats.alias_leaves,alias_stats.identity_pages,alias_stats.alias_pages,
+            alias_stats.selector_conflict,alias_stats.effective_conflict,alias_stats.unresolved,candidate_selector,candidate_type,
+            alias_stats.blocked(candidate),cr3,after));
     }else{
         log(Info,"fbmap",format_args!("absent=true applied=false"));
         log(Info,"device-tree",format_args!("skipped=no-framebuffer active=false"));
+        log(Info,"alias",format_args!("skipped=no-framebuffer blocked=true active=false"));
     }
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1249,7 +1315,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00073_READY\r\n");
+    serial(b"\r\nVEYRA_PART00074_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1258,6 +1324,13 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
 fn device_pte_error(e:pte::Error)->! {
     log(Error,"device-pte",format_args!("Rejected device word: {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR DEVICE_PTE\r\n");
+    stop()
+}
+
+fn alias_error(e:alias::Error)->! {
+    log(Error,"alias",format_args!("Rejected alias scan: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("PAGING ALIAS ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR CACHE_ALIAS_SCAN\r\n");
     stop()
 }
 

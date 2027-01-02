@@ -15,6 +15,7 @@ jobs:
       - run: rustc --edition 2021 --test src/acpi.rs -o /tmp/acpi-tests && /tmp/acpi-tests
       - run: rustc --edition 2021 --test src/init.rs -o /tmp/init-tests && /tmp/init-tests
       - run: rustc --edition 2021 --test src/heap.rs -o /tmp/heap-tests && /tmp/heap-tests
+      - run: rustc --edition 2021 --test src/alias.rs -o /tmp/alias-tests && /tmp/alias-tests
       - run: rustc --edition 2021 --test src/paging.rs -o /tmp/paging && /tmp/paging
       - run: rustc --edition 2021 --test src/resources.rs -o /tmp/resources-tests && /tmp/resources-tests
       - run: rustc --edition 2021 --test src/arena.rs -o /tmp/arena-tests && /tmp/arena-tests
@@ -85,15 +86,16 @@ jobs:
       - run: ./boot.sh --test-device-cache
       - run: ./boot.sh --test-combined-cache
       - run: ./boot.sh --test-combined-missing
+      - run: ./boot.sh --test-cache-alias
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00073-AMD64
+          name: Veyra-Part00074-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00073-AMD64.iso
+            out/Veyra-Part00074-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -144,6 +146,7 @@ jobs:
             out/device-cache-rejected.log
             out/combined-cache-rejected.log
             out/combined-missing-rejected.log
+            out/cache-alias.log
             out/panic.*
             out/ud.*
             out/bp.*

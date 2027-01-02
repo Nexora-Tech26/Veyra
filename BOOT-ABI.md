@@ -413,3 +413,8 @@ Wire ABI remains v5 (272 bytes). Separate fresh 4 KiB device-leaf codec admits o
 ## Part 00073 — detached image and framebuffer hierarchy
 
 Wire ABI remains v5 (272 bytes). After the independent image-only census and uniform UC/WC policy, preflight and append typed 4 KiB device leaves to the static arena. The raw census validates the device interval disjoint from all image ranges including gaps, reconstructs exact virtual/physical identity and selector, counts image permission classes separately, and covers all slots of the complete arena. Unresolved caching skips insertion. No active hierarchy or cache register is changed.
+
+
+## Part 00074 — inherited framebuffer alias preflight
+
+Wire ABI remains v5 (272 bytes). Read each bounded virtual path through the previously verified inherited table inventory, rather than skipping repeated physical tables. Intersect full physical leaf intervals with the visible device span, resolve selectors and conservative whole-leaf cache types, compare with the detached candidate, and report overlap multiplicity and activation blockers. The inherited root stays active even if a valid additional alias is found. Unverified links, invalid addresses and incomplete traversal fail closed. Global translations, other memory, cache transition sequencing and APs remain unverified.
