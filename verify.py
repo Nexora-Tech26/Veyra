@@ -1118,7 +1118,9 @@ def fnv64(data):
     for v in data:h=((h^v)*0x100000001b3)&0xffffffffffffffff
     return h
 matches=[]
-for i in range(count):
+# Earlier checks reuse count for framebuffer coverage; read the PE field.
+section_count=struct.unpack_from("<H",efi,off+6)[0]
+for i in range(section_count):
     _,v,r,raw,ptr,*_=struct.unpack_from("<8sIIIIIIHHI",efi,opt+optn+i*40)
     if r<=tstart-ib<tend-ib<=r+min(v,raw):
         matches.append(efi[ptr+tstart-ib-r:ptr+tend-ib-r])
