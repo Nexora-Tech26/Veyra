@@ -1058,6 +1058,7 @@ call {handler}
 ud2
 .section .rdata,"dr"
 .p2align 3
+.globl veyra_vectors
 veyra_vectors:
 .quad veyra_vector_0
 .quad veyra_vector_1
