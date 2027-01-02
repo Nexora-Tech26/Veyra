@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00074_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00074_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00075_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00075_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00074_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00075_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00074_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00075_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00074_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00075_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -861,3 +861,90 @@ else:
     # OVMF's normal QEMU map is identity-only throughout the device.
     assert ap==al==0
 assert log.index("[device-tree] ") < log.index("[alias] overlap ") < log.index("[alias] scan=ok") < log.index("[pmm] regions=")
+
+# Independent kernel RAM cache audit. Reuse the raw MSR-derived functions,
+# not the kernel's summary, and recompute each candidate page and each
+# whole inherited leaf. Count the arena as a subset, never twice.
+rc=re.findall(r"\[ram-cache\] controls pat_supported=(true|false) pat0=(\d+) cd=(true|false) nw=(true|false) root=(0x[0-9a-f]+) root_pwt_pcd=0 link_pwt_pcd=0 walk_controls_ok=(true|false) bsp_only=true",log)
+assert len(rc)==1
+walk_ok=cd==nw=="false" and ab%4096==0
+assert rc[0]==(haspat,str(pats[0] if haspat=="true" else 255),cd,nw,f"{ab:#x}",str(walk_ok).lower())
+def ram_mt(start,end):
+    if hasmtrr!="true":return 255
+    boundaries={start}|{x for s,e,t in (vars+fixed_values if fixed_on else vars) for x in (s,e) if start<x<end}
+    resolved={mtrr_at(x) for x in boundaries}
+    return 255 if 255 in resolved else 254 if len(resolved)>1 else next(iter(resolved))
+def ram_eff(mt,sel):
+    pt=pats[sel] if haspat=="true" else 255
+    if hasmtrr!="true" or cd!="false" or nw!="false" or mt not in allowed or pt==255:return 255
+    if pt==6:return mt
+    if pt==mt or (mt==6 and pt in (1,4,5)):return pt
+    return 255
+rr=re.findall(r"\[ram-cache\] overlap va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+) size=(\d+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) selector=(\d+) mtrr_type=(\d+) pat_type=(\d+) effective_type=(\d+) identity=(true|false)",log)
+rs=re.findall(r"\[ram-cache\] scan=ok paths=(\d+) slots=(\d+) absent=(\d+) links=(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) identity_leaves=(\d+) alias_leaves=(\d+) identity_pages=(\d+) alias_pages=(\d+) arena_alias_pages=(\d+) selector_conflict=(\d+) effective_conflict=(\d+) unresolved=(\d+) active=false",log)
+assert len(rs)==1 and 0<len(rr)<=32768
+rp,rslots,rabs,rlinks,r4,r2,r1,ril,ral,rip,rap,raap,rsc,rec,rur=map(int,rs[0])
+assert rslots==rp*512<=8*1024*1024 and rlinks+1==rp and rslots==rabs+rlinks+r4+r2+r1
+assert rp>=hf and r4>=h4 and r2>=h2 and r1>=h1
+ram_ident=[];ram_alias=[];per_page={}
+sc2=ec2=ur2=arena_alias2=0
+last=-1
+for row in rr:
+    va,pa,sz,lo,hi,n,sel,mt,pt,eff=(int(v,0) for v in row[:-1])
+    assert va>last and va%sz==pa%sz==0 and sz in (4096,2**21,2**30)
+    last=va
+    assert va<2**(canonical_bits-1) or va>=2**64-2**(canonical_bits-1)
+    assert pa+sz<=1<<width and lo==max(pa,ib) and hi==min(pa+sz,ipe)
+    assert 0<n==(hi-lo)//4096 and 0<=sel<8 and (va==pa)==(row[-1]=="true")
+    assert mt==ram_mt(pa,pa+sz) and pt==(pats[sel] if haspat=="true" else 255) and eff==ram_eff(mt,sel)
+    sc2+=n*(sel!=0);ec2+=n*(eff not in (6,255));ur2+=n*(eff==255)
+    if va==pa:
+        ram_ident.append((va,pa,sz,lo,hi,n,sel,mt,pt,eff))
+        for p in range(lo,hi,4096):
+            assert p not in per_page
+            per_page[p]=(sel,eff)
+    else:
+        ram_alias.append((va,pa,sz,lo,hi,n,sel,mt,pt,eff))
+        arena_alias2+=max(0,min(hi,ae)-max(lo,ab))//4096
+assert len(ram_ident)==ril and len(ram_alias)==ral and sum(r[5] for r in ram_ident)==rip==np
+assert set(per_page)=={va for va,_ in all_leaves}
+assert sum(r[5] for r in ram_alias)==rap and (sc2,ec2,ur2,arena_alias2)==(rsc,rec,rur,raap)
+if os.getenv("VEYRA_TEST_MODE")=="ram-cache-alias":
+    ri=re.findall(r"\[ram-cache\] inject root_slot=511 original=(0x[0-9a-f]+) word=(0x[0-9a-f]+)",log)
+    li=re.findall(r"\[ram-cache\] inject leaf_va=(0x[0-9a-f]+) original=(0x[0-9a-f]+) word=(0x[0-9a-f]+)",log)
+    assert len(ri)==len(li)==1
+    old,new=map(lambda x:int(x,16),ri[0])
+    assert old&1==0 and new&129==1 and new&0x000ffffffffff000 in ha
+    inj_va,old,new=map(lambda x:int(x,16),li[0])
+    assert old&1==1 and new==old^8
+    assert rp>hf and rap==np and ral==ril and raap==64
+    mirror=2**64-2**(12+9*(depth-1))
+    for row,src in zip(ram_alias,ram_ident):
+        assert row[0]==mirror|src[0] and row[1:6]==src[1:6]
+        assert row[6]==(src[6]^1 if row[0]==inj_va else src[6])
+    changed=[r for r in ram_alias if r[0]==inj_va]
+    assert len(changed)==1 and changed[0][3]<=ae-4096<changed[0][4] and rsc>0 and rec+rur>0
+else:
+    assert "[ram-cache] inject" not in log and ral==rap==raap==0
+    if shared==0:assert (rp,rslots,rabs,rlinks,r4,r2,r1)==(hf,hf*512,absent,hf-1,h4,h2,h1)
+old_wb=old_other=old_unknown=sel_conf=target_wb=target_other=target_unknown=arena_wb=walk_wb=0
+for va,w in all_leaves:
+    sel,eff=per_page[va]
+    old_wb+=eff==6;old_other+=eff not in (6,255);old_unknown+=eff==255;sel_conf+=sel!=0
+    mt=ram_mt(va,va+4096)
+    target=ram_eff(mt,0)
+    if w:
+        assert w&(8|16|128)==0
+        target_wb+=target==6;target_other+=target not in (6,255);target_unknown+=target==255
+    if ab<=va<ae:
+        assert w
+        arena_wb+=sel==0 and eff==6 and target==6
+        walk_wb+=walk_ok and mt==6
+ram_block=(old_wb!=np or sel_conf!=0 or target_wb!=encoded_present or arena_wb!=64 or walk_wb!=64 or rap!=0 or rsc!=0 or rec!=0 or rur!=0)
+expected=f"[ram-cache] preflight=checked image_pages={np} present={encoded_present} gaps={np-encoded_present} inherited_wb={old_wb} inherited_other={old_other} inherited_unknown={old_unknown} identity_selector_conflict={sel_conf} target_wb={target_wb} target_other={target_other} target_unknown={target_unknown} arena_pages=64 arena_wb={arena_wb} walk_wb={walk_wb} ram_blocked={str(ram_block).lower()} framebuffer_blocked={str(blocked).lower()} cache_blocked={str(ram_block or blocked).lower()} cr3_before={cr3:#x} cr3_after={cr3:#x} active=false"
+assert log.count(expected)==1
+assert log.index("[alias] scan=ok") < log.index("[ram-cache] controls") < log.index("[ram-cache] overlap") < log.index("[ram-cache] scan=ok") < log.index(expected) < log.index("[pmm] regions=")
+# QEMU's unmodified RAM paths are WB; the mirrored path blocks only the
+# RAM gate (framebuffer gate remains independently validated).
+assert old_wb==np and target_wb==encoded_present and arena_wb==walk_wb==64 and sel_conf==0
+assert ram_block==(os.getenv("VEYRA_TEST_MODE")=="ram-cache-alias")

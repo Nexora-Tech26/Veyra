@@ -102,7 +102,7 @@ pub fn inspect(root:u64,depth:u8,width:u8,start:u64,end:u64,candidate:Option<(u8
     if !matches!(depth,4|5)||!(32..=52).contains(&width)||start==0||start>=end||
         start%PAGE!=0||end%PAGE!=0||end>1u64<<width||
         end>1u64<<(if depth==4{47}else{56})||end-start>16384*PAGE||
-        candidate.is_some_and(|(s,t)|s>=8||!matches!(t,0|1)){
+        candidate.is_some_and(|(s,t)|s>=8||!matches!(t,0|1|6)){
         return Err(Error::Range);
     }
     if root==0||root%PAGE!=0||root>=1u64<<width{return Err(Error::Root);}

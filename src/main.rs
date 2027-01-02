@@ -15,6 +15,7 @@ mod audit;
 mod fbmap;
 mod mtrr;
 mod alias;
+mod ramcache;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -844,6 +845,18 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         audited.rx,audited.ro,audited.rw,audited.absent,audited.present_digest,audited.arena_digest,cr3,cr3_after_audit));
     // Prepare device mapping prerequisites before extending the detached tables.
     // The dependency on the inherited framebuffer mapping remains explicit.
+    let pat_supported=features.edx&(1<<16)!=0&&features.edx&(1<<5)!=0;
+    let mtrr_supported=features.edx&(1<<12)!=0&&features.edx&(1<<5)!=0;
+    let pat_raw=if pat_supported {
+        let (lo,hi):(u32,u32);
+        asm!("rdmsr",in("ecx")0x277u32,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
+        ((hi as u64)<<32)|lo as u64
+    }else{0};
+    let pat=if pat_supported{Some(fbmap::Pat::decode(pat_raw).unwrap_or_else(|e|fbmap_error(e)))}else{None};
+    let cd=cr0&(1<<30)!=0;
+    let nw=cr0&(1<<29)!=0;
+    let snapshot;
+    let fb_blocked;
     if let Some(s)=info.framebuffer {
         let (base,used,aperture)=s.aperture();
         let fb=fbmap::Span::new(base,used,aperture,format.bits(),depth).unwrap_or_else(|e|fbmap_error(e));
@@ -856,14 +869,6 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         let owner=fb.classify(info.map,info.stride).unwrap_or_else(|e|fbmap_error(e));
         log(Info,"fbmap",format_args!("ownership=ok mmio={} reserved={} unlisted={} cache_caps={:#x} image_disjoint=true pmm_excluded=true inherited_disjoint=true trusted_gop=true",
             owner.mmio,owner.reserved,owner.unlisted,owner.cache_caps));
-        let pat_supported=features.edx&(1<<16)!=0&&features.edx&(1<<5)!=0;
-        let mtrr_supported=features.edx&(1<<12)!=0&&features.edx&(1<<5)!=0;
-        let pat_raw=if pat_supported {
-            let (lo,hi):(u32,u32);
-            asm!("rdmsr",in("ecx")0x277u32,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
-            ((hi as u64)<<32)|lo as u64
-        }else{0};
-        let pat=if pat_supported{Some(fbmap::Pat::decode(pat_raw).unwrap_or_else(|e|fbmap_error(e)))}else{None};
         log(Info,"fbmap",format_args!("cache cpuid_edx={:#010x} pat_supported={} pat_raw={:#018x} mtrr_supported={} cd={} nw={} effective=unresolved",
             features.edx,pat_supported,pat_raw,mtrr_supported,cr0&(1<<30)!=0,cr0&(1<<29)!=0));
         let cov=fb.inspect(pat,|va|{
@@ -883,34 +888,8 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         // change. Preserve the inherited PAT selector when evaluating a
         // candidate. Actual transition, alias and AP checks remain separate.
         let mut tally=mtrr::Tally::default();
-        let cd=cr0&(1<<30)!=0;
-        let nw=cr0&(1<<29)!=0;
-        let cpu=core::arch::x86_64::__cpuid(0);
-        log(Info,"mtrr",format_args!("support={} physical_bits={} vendor={:08x}{:08x}{:08x} bsp_only=true",
-            mtrr_supported,format.bits(),cpu.ebx,cpu.edx,cpu.ecx));
-        let mut snapshot=None;
-        if mtrr_supported {
-            let snap=mtrr::Snapshot::capture(format.bits(),|index|{
-                let (lo,hi):(u32,u32);
-                asm!("rdmsr",in("ecx")index,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
-                let actual=((hi as u64)<<32)|lo as u64;
-                log(Info,"mtrr",format_args!("msr index={:#x} value={:#018x}",index,actual));
-                let value=if cfg!(feature="test-mtrr-default")&&index==mtrr::DEFAULT{
-                    actual|0x100
-                }else if cfg!(feature="test-mtrr-mask")&&index==0x201{
-                    // Force a valid pair with a forbidden mask bit; the
-                    // actual MSR is never changed.
-                    actual|0xa00
-                }else{actual};
-                if value!=actual{log(Info,"mtrr",format_args!("inject index={:#x} value={:#018x}",index,value));}
-                Some(value)
-            }).unwrap_or_else(|e|mtrr_error(e));
-            log(Info,"mtrr",format_args!("snapshot=ok cap={:#x} default_raw={:#x} enabled={} fixed_supported={} fixed_enabled={} wc_supported={} default_type={} variable_count={} valid_count={}",
-                snap.cap,snap.default_raw,snap.enabled,snap.cap&(1<<8)!=0,snap.fixed_enabled,snap.cap&(1<<10)!=0,
-                snap.default_type,snap.variable_count,snap.valid_count));
-            for v in snap.variables(){
-                log(Info,"mtrr",format_args!("variable start={:#x} end={:#x} type={}",v.start,v.end,v.kind));
-            }
+        snapshot=capture_mtrr(format.bits(),mtrr_supported);
+        if let Some(snap)=snapshot.as_ref(){
             // Sweep full inherited leaves (including portions outside the
             // used framebuffer) before classifying each intersecting page.
             let mut va=fb.page_start;
@@ -937,7 +916,6 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
             if cache_selectors!=cov.selectors||tally.counts.iter().sum::<u64>()+tally.unresolved!=fb.pages(){
                 mtrr_error(mtrr::Error::Range);
             }
-            snapshot=Some(snap);
         }else{
             // No MTRR capability: do not touch architectural MTRR MSRs.
             tally.unresolved=fb.pages();
@@ -1092,16 +1070,106 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         let after:u64;
         asm!("mov {}, cr3",out(reg)after,options(nomem,nostack,preserves_flags));
         if after!=cr3{alias_error(alias::Error::ActiveRootChanged);}
+        fb_blocked=alias_stats.blocked(candidate);
         log(Info,"alias",format_args!("scan=ok paths={} slots={} absent={} links={} leaf4k={} leaf2m={} leaf1g={} identity_leaves={} alias_leaves={} identity_pages={} alias_pages={} selector_conflict={} effective_conflict={} unresolved={} candidate_selector={} candidate_type={} blocked={} cr3_before={:#x} cr3_after={:#x} active=false",
             alias_stats.paths,alias_stats.slots,alias_stats.absent,alias_stats.links,alias_stats.leaf4k,alias_stats.leaf2m,alias_stats.leaf1g,
             alias_stats.identity_leaves,alias_stats.alias_leaves,alias_stats.identity_pages,alias_stats.alias_pages,
             alias_stats.selector_conflict,alias_stats.effective_conflict,alias_stats.unresolved,candidate_selector,candidate_type,
-            alias_stats.blocked(candidate),cr3,after));
+            fb_blocked,cr3,after));
     }else{
         log(Info,"fbmap",format_args!("absent=true applied=false"));
         log(Info,"device-tree",format_args!("skipped=no-framebuffer active=false"));
         log(Info,"alias",format_args!("skipped=no-framebuffer blocked=true active=false"));
+        snapshot=capture_mtrr(format.bits(),mtrr_supported);
+        fb_blocked=true;
     }
+    // Ordinary RAM must remain WB under both the inherited mapping and
+    // actual detached 4 KiB image leaves. Inspect the complete PE extent,
+    // including gaps and every used/unused page-table arena frame.
+    let uniform=|start,end|snapshot.as_ref().map(|snap|snap.uniform(start,end)
+        .unwrap_or_else(|e|mtrr_error(e))).unwrap_or(mtrr::Uniform::Undefined);
+    let resolve=|mt,selector:u8|mtrr::effective(mt,pat.map(|p|p.types[selector as usize]),cd,nw);
+    let walk_controls_ok=!cd&&!nw&&candidate_root==arena_span.base()&&candidate_root%4096==0;
+    log(Info,"ram-cache",format_args!("controls pat_supported={} pat0={} cd={} nw={} root={:#x} root_pwt_pcd=0 link_pwt_pcd=0 walk_controls_ok={} bsp_only=true",
+        pat_supported,pat.map_or(255,|p|p.types[0]),cd,nw,candidate_root,walk_controls_ok));
+    let ram=ramcache::inspect(header,extent.page_end(),arena_span.base(),arena_span.end(),walk_controls_ok,|va|{
+        let old=paging::translate_detail(cr3,five,va,read_entry)?;
+        let base=old.mapping.physical&!(old.mapping.size-1);
+        let end=base.checked_add(old.mapping.size)?;
+        let old_type=resolve(uniform(base,end),old.selector);
+        let page_type=uniform(va,va+4096);
+        let policy=protection.ranges().iter().find(|r|r.start<=va&&va<r.end)?.policy;
+        let actual=fresh.lookup(va).unwrap_or_else(|e|fresh_error(e));
+        if let Some(leaf)=actual{
+            if leaf.physical!=va||leaf.permissions!=policy.leaf_permissions(){ramcache_error(ramcache::Error::Target(va));}
+        }
+        let selector=actual.map_or(0,|l|(((l.permissions>>3)&3)|((l.permissions>>5)&4)) as u8);
+        Some(ramcache::Page{physical:old.mapping.physical,inherited_selector:old.selector,inherited_type:old_type,
+            planned_present:policy!=protect::Policy::Unmapped,actual_present:actual.is_some(),actual_selector:selector,
+            target_type:resolve(page_type,selector),mtrr_type:if let mtrr::Uniform::Type(t)=page_type{Some(t)}else{None}})
+    }).unwrap_or_else(|e|ramcache_error(e));
+    if ram.pages!=planned.pages||ram.present!=actual_present||ram.absent!=actual_absent||ram.arena_pages!=arena::CAPACITY as u64{
+        ramcache_error(ramcache::Error::Counts);
+    }
+    // Reconstruct every virtual path to the physical image range. Separate
+    // alias accounting for the arena is a subset, never double-counted.
+    let mut arena_alias_pages=0u64;
+    let mut identity_types=[0u64;3];
+    let mut identity_conflicts=0u64;
+    let aliases=alias::inspect(root,depth,format.bits(),header,extent.page_end(),Some((0,6)),
+        alias::SLOT_BUDGET,|frame,level|hierarchy.level(frame)==Some(level),
+        |addr,va,level|{
+            let word=core::ptr::read_volatile(addr as *const u64);
+            // Isolated CI alternate view of the real inherited root. No
+            // PTE write: mirror the first subtree and change one alias.
+            if cfg!(feature="test-ram-cache-alias")&&addr==root+4088&&level==depth{
+                let original=core::ptr::read_volatile(root as *const u64);
+                assert_eq!(word&1,0);assert_eq!(original&129,1);
+                log(Info,"ram-cache",format_args!("inject root_slot=511 original={:#018x} word={:#018x}",word,original));
+                return Some(original);
+            }
+            if cfg!(feature="test-ram-cache-alias")&&va>>63!=0&&word&1!=0&&
+                (level==1||(level<=3&&word&128!=0)){
+                let size=1u64<<(12+9*(level-1));
+                let pa=(word&0x000f_ffff_ffff_f000)&!(size-1);
+                if pa<=arena_span.end()-4096&&arena_span.end()-4096-pa<size{
+                    log(Info,"ram-cache",format_args!("inject leaf_va={:#x} original={:#018x} word={:#018x}",va,word,word^8));
+                    return Some(word^8);
+                }
+            }
+            Some(word)
+        },|r|{
+            let mt=uniform(r.pa,r.pa+r.size);
+            let effective=resolve(mt,r.selector);
+            if r.identity(){
+                identity_types[match effective{Some(6)=>0,Some(_)=>1,None=>2}]+=r.pages();
+                if r.selector!=0{identity_conflicts+=r.pages();}
+            }else{
+                let lo=r.start.max(arena_span.base());let hi=r.end.min(arena_span.end());
+                if lo<hi{arena_alias_pages+=(hi-lo)/4096;}
+            }
+            log(Info,"ram-cache",format_args!("overlap va={:#x} pa={:#x} size={} start={:#x} end={:#x} pages={} selector={} mtrr_type={} pat_type={} effective_type={} identity={}",
+                r.va,r.pa,r.size,r.start,r.end,r.pages(),r.selector,mt.code(),pat.map_or(255,|p|p.types[r.selector as usize]),effective.unwrap_or(255),r.identity()));
+            effective
+        }).unwrap_or_else(|e|alias_error(e));
+    if aliases.identity_pages!=ram.pages||identity_types!=[ram.inherited_wb,ram.inherited_other,ram.inherited_unknown]||
+        identity_conflicts!=ram.selector_conflicts||arena_alias_pages>aliases.alias_pages{
+        ramcache_error(ramcache::Error::Counts);
+    }
+    if !cfg!(feature="test-ram-cache-alias")&&hs.shared==0&&
+        (aliases.paths!=full_count as u64||aliases.slots!=hs.slots||aliases.absent!=hs.absent||aliases.links!=hs.links||
+        aliases.leaf4k!=hs.leaf4k||aliases.leaf2m!=hs.leaf2m||aliases.leaf1g!=hs.leaf1g){
+        ramcache_error(ramcache::Error::Counts);
+    }
+    let ram_after:u64;
+    asm!("mov {}, cr3",out(reg)ram_after,options(nomem,nostack,preserves_flags));
+    if ram_after!=cr3{ramcache_error(ramcache::Error::ActiveRootChanged);}
+    let ram_blocked=ram.blocked()||aliases.blocked(Some((0,6)));
+    log(Info,"ram-cache",format_args!("scan=ok paths={} slots={} absent={} links={} leaf4k={} leaf2m={} leaf1g={} identity_leaves={} alias_leaves={} identity_pages={} alias_pages={} arena_alias_pages={} selector_conflict={} effective_conflict={} unresolved={} active=false",
+        aliases.paths,aliases.slots,aliases.absent,aliases.links,aliases.leaf4k,aliases.leaf2m,aliases.leaf1g,aliases.identity_leaves,aliases.alias_leaves,aliases.identity_pages,aliases.alias_pages,arena_alias_pages,aliases.selector_conflict,aliases.effective_conflict,aliases.unresolved));
+    log(Info,"ram-cache",format_args!("preflight=checked image_pages={} present={} gaps={} inherited_wb={} inherited_other={} inherited_unknown={} identity_selector_conflict={} target_wb={} target_other={} target_unknown={} arena_pages={} arena_wb={} walk_wb={} ram_blocked={} framebuffer_blocked={} cache_blocked={} cr3_before={:#x} cr3_after={:#x} active=false",
+        ram.pages,ram.present,ram.absent,ram.inherited_wb,ram.inherited_other,ram.inherited_unknown,ram.selector_conflicts,ram.target_wb,ram.target_other,ram.target_unknown,
+        ram.arena_pages,ram.arena_wb,ram.walk_wb,ram_blocked,fb_blocked,ram_blocked||fb_blocked,cr3,ram_after));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
@@ -1315,7 +1383,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00074_READY\r\n");
+    serial(b"\r\nVEYRA_PART00075_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1331,6 +1399,42 @@ fn alias_error(e:alias::Error)->! {
     log(Error,"alias",format_args!("Rejected alias scan: {:?}",e));
     if let Some(s)=unsafe { DISPLAY } { s.error("PAGING ALIAS ERROR"); }
     serial(b"\r\nVEYRA_BOOT_ERROR CACHE_ALIAS_SCAN\r\n");
+    stop()
+}
+
+unsafe fn capture_mtrr(width:u8,supported:bool)->Option<mtrr::Snapshot>{
+    let cpu=core::arch::x86_64::__cpuid(0);
+    log(Info,"mtrr",format_args!("support={} physical_bits={} vendor={:08x}{:08x}{:08x} bsp_only=true",
+        supported,width,cpu.ebx,cpu.edx,cpu.ecx));
+    if !supported{return None;}
+    let snap=mtrr::Snapshot::capture(width,|index|{
+        let (lo,hi):(u32,u32);
+        asm!("rdmsr",in("ecx")index,out("eax")lo,out("edx")hi,options(nomem,nostack,preserves_flags));
+        let actual=((hi as u64)<<32)|lo as u64;
+        log(Info,"mtrr",format_args!("msr index={:#x} value={:#018x}",index,actual));
+        let value=if cfg!(feature="test-mtrr-default")&&index==mtrr::DEFAULT{
+            actual|0x100
+        }else if cfg!(feature="test-mtrr-mask")&&index==0x201{
+            // Force a valid pair with a forbidden mask bit; the
+            // actual MSR is never changed.
+            actual|0xa00
+        }else{actual};
+        if value!=actual{log(Info,"mtrr",format_args!("inject index={:#x} value={:#018x}",index,value));}
+        Some(value)
+    }).unwrap_or_else(|e|mtrr_error(e));
+    log(Info,"mtrr",format_args!("snapshot=ok cap={:#x} default_raw={:#x} enabled={} fixed_supported={} fixed_enabled={} wc_supported={} default_type={} variable_count={} valid_count={}",
+        snap.cap,snap.default_raw,snap.enabled,snap.cap&(1<<8)!=0,snap.fixed_enabled,snap.cap&(1<<10)!=0,
+        snap.default_type,snap.variable_count,snap.valid_count));
+    for v in snap.variables(){
+        log(Info,"mtrr",format_args!("variable start={:#x} end={:#x} type={}",v.start,v.end,v.kind));
+    }
+    Some(snap)
+}
+
+fn ramcache_error(e:ramcache::Error)->! {
+    log(Error,"ram-cache",format_args!("Rejected RAM cache preflight: {:?}",e));
+    if let Some(s)=unsafe { DISPLAY } { s.error("RAM CACHE ERROR"); }
+    serial(b"\r\nVEYRA_BOOT_ERROR RAM_CACHE\r\n");
     stop()
 }
 

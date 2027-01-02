@@ -418,3 +418,8 @@ Wire ABI remains v5 (272 bytes). After the independent image-only census and uni
 ## Part 00074 — inherited framebuffer alias preflight
 
 Wire ABI remains v5 (272 bytes). Read each bounded virtual path through the previously verified inherited table inventory, rather than skipping repeated physical tables. Intersect full physical leaf intervals with the visible device span, resolve selectors and conservative whole-leaf cache types, compare with the detached candidate, and report overlap multiplicity and activation blockers. The inherited root stays active even if a valid additional alias is found. Unverified links, invalid addresses and incomplete traversal fail closed. Global translations, other memory, cache transition sequencing and APs remain unverified.
+
+
+## Part 00075 — kernel RAM and page-walk cache preflight
+
+Wire ABI remains v5 (272 bytes). Audit complete image identity mappings and the exact detached present leaves for conservative WB/selector-zero compatibility; account for candidate gaps without claiming they are mapped. Resolve each arena page's MTRR type separately from its ordinary leaf PAT and require cache controls and strict zero-cache-bit candidate root/links. The independent all-path inherited overlap scan includes additional virtual aliases and the arena subset. Report RAM, framebuffer and aggregate cache blockers. No activation or hardware cache-control changes; AP, global TLB and transition sequencing remain outstanding.
