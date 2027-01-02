@@ -24,6 +24,7 @@ mod smp;
 mod activation;
 mod recovery;
 mod recovery_stack;
+mod alternate;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -1622,12 +1623,12 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         !decision_state.same_controls(transition_state()){recovery_error(recovery::Error::Mapping);}
     log(Info,"recovery",format_args!("page base={:#x} end={:#x} bytes={} old_pa={:#x} old_leaf={} target_flags={:#018x} owner=image-static exclusive=true retained=true reserved=true pmm_excluded=true old_rw=true target_rw_nx=true active=false",
         recovery_base,recovery_range.end,recovery::PAGE,old_recovery.physical,old_recovery.size,continuity::Role::Rw.flags()));
-    let recovery_record=recovery::Record::new(recovery_base,record.words,decision.words).unwrap_or_else(|e|recovery_error(e));
+    let recovery_record=recovery::Record::new(recovery_base,record.words,decision.words,[geometry.base,geometry.floor,geometry.top,geometry.entry]).unwrap_or_else(|e|recovery_error(e));
     recovery::Slot::publish(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
     let recovered=recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
     for (i,w) in recovered.words.iter().enumerate(){log(Info,"recovery",format_args!("record index={} word={:#018x}",i,w));}
     log(Info,"recovery",format_args!("published base={:#x} generation=1 state=prepared bytes={} words={} checksum={:#018x} marker={:#018x} padding_words={} zero_before=true readback=ok armed=false active=false",
-        recovery_base,recovery::BYTES,recovery::WORDS,recovered.words[44],recovery::MARKER,recovery::CAPACITY-recovery::WORDS-1));
+        recovery_base,recovery::BYTES,recovery::WORDS,recovered.words[recovery::CHECKSUM],recovery::MARKER,recovery::CAPACITY-recovery::WORDS-1));
     if cfg!(feature="test-recovery-checksum"){
         let p=recovery_ptr.cast::<u64>().add(12);
         let old=core::ptr::read_volatile(p);core::ptr::write_volatile(p,old^1);
@@ -1638,9 +1639,81 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         let old=core::ptr::read_volatile(p);core::ptr::write_volatile(p,old^1);
         log(Info,"recovery",format_args!("inject padding index=510 original={:#x} word={:#x}",old,old^1));
     }
+    if cfg!(feature="test-recovery-geometry"){
+        let mut bad=recovered;
+        let old=bad.words[47];bad.words[47]-=8;
+        bad.words[recovery::CHECKSUM]=recovery::digest(&bad.words[..recovery::CHECKSUM]);
+        let p=recovery_ptr.cast::<u64>();
+        p.add(47).write_volatile(bad.words[47]);
+        p.add(recovery::CHECKSUM).write_volatile(bad.words[recovery::CHECKSUM]);
+        log(Info,"recovery",format_args!("inject geometry index=47 original={:#x} word={:#x} resealed={:#x}",old,bad.words[47],bad.words[recovery::CHECKSUM]));
+    }
     recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
     if !decision_state.same_controls(transition_state())||final_regs!=continuity_registers()||
         actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err(){recovery_error(recovery::Error::Controls);}
+    // Actual alternate-stack leaf test: every control/mapping precondition
+    // is checked before invoking the tightly bounded assembly. It returns
+    // to the BSP stack before any Rust frame, logging or allocator activity.
+    let (alt_start,alt_end,alt_leaf,alt_return)=alternate::code();
+    let mut alt_obs=alternate::Observation::default();
+    let alt_addr=&mut alt_obs as *mut _ as u64;
+    let bound_record=recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
+    let alt_state=transition_state();
+    let alt_context=alternate::Context{stack:bound_record.stack(),bsp_floor:guard.end(),bsp_top:bounds.top,
+        record:recovery_base,obs:alt_addr,cr3:alt_state.cr3,cr4:alt_state.cr4,flags:alt_state.flags,
+        checksum:bound_record.words[recovery::CHECKSUM],start:alt_start,end:alt_end,leaf:alt_leaf,returned:alt_return};
+    alt_context.check().unwrap_or_else(|e|alternate_error(e));
+    if alt_context.stack!=[geometry.base,geometry.floor,geometry.top,geometry.entry]||
+        !decision_state.same_controls(alt_state)||final_regs!=continuity_registers(){alternate_error(alternate::Error::Controls);}
+    for (name,start,bytes,role) in [
+        ("code",alt_start,alt_end-alt_start,continuity::Role::Rx),
+        ("record",recovery_base,recovery::PAGE,continuity::Role::Rw),
+        ("observation",alt_addr,alternate::OBS_BYTES,continuity::Role::Rw),
+        ("frame",geometry.entry,recovery_stack::FRAME_BYTES,continuity::Role::Rw)]{
+        let pages=continuity::range(start,bytes,role,lookup).unwrap_or_else(|_|alternate_error(alternate::Error::Buffer));
+        log(Info,"alternate",format_args!("range name={} start={:#x} end={:#x} pages={} role={} old=ok target=ok",name,start,start+bytes,pages,role.label()));
+    }
+    let alt_hash=trampoline::hash((alt_start..alt_end).map(|a|core::ptr::read_volatile(a as *const u8)));
+    log(Info,"alternate",format_args!("code start={:#x} end={:#x} leaf={:#x} return={:#x} bytes={} hash={:#018x} abi=win64",
+        alt_start,alt_end,alt_leaf,alt_return,alt_end-alt_start,alt_hash));
+    log(Info,"alternate",format_args!("pre record={:#x} observation={:#x} top={:#x} checksum={:#018x}",recovery_base,alt_addr,geometry.top,alt_context.checksum));
+    recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
+    let mut requested_top=geometry.top;
+    if cfg!(feature="test-alternate-top"){
+        requested_top-=16;
+        log(Info,"alternate",format_args!("inject top original={:#x} requested={:#x}",geometry.top,requested_top));
+    }
+    let alt_before=stack::rsp();
+    bounds.check_live(alt_before).unwrap_or_else(|_|alternate_error(alternate::Error::Frame));
+    let alt_result=alternate::probe(recovery_ptr.cast::<u8>(),&mut alt_obs,requested_top);
+    let alt_after=stack::rsp();
+    if alt_before!=alt_after||!alt_state.same_controls(transition_state())||final_regs!=continuity_registers()||
+        actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err(){alternate_error(alternate::Error::Controls);}
+    for (i,w) in alt_obs.words.iter().enumerate(){log(Info,"alternate",format_args!("sample index={} word={:#018x}",i,w));}
+    log(Info,"alternate",format_args!("returned result={} bsp_before={:#x} bsp_after={:#x} root={:#x}",alt_result,alt_before,alt_after,transition_state().cr3));
+    if alt_result!=1{
+        recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
+        log(Info,"alternate",format_args!("not_switched stack_zero=true"));
+        alternate_error(alternate::Error::Result);
+    }
+    let real_frame=recovery_stack::Storage::finish_leaf(recovery_stack_ptr,geometry,alt_return,alt_context.checksum)
+        .unwrap_or_else(|e|recovery_stack_error(e));
+    log(Info,"alternate",format_args!("frame entry={:#x} words={:#018x},{:#018x},{:#018x},{:#018x},{:#018x} scrub=ok",
+        geometry.entry,real_frame[0],real_frame[1],real_frame[2],real_frame[3],real_frame[4]));
+    if cfg!(feature="test-alternate-observation"){
+        let old=alt_obs.words[2];alt_obs.words[2]^=8;
+        log(Info,"alternate",format_args!("inject observation index=2 original={:#x} word={:#x}",old,alt_obs.words[2]));
+    }
+    alt_context.validate(alt_obs,alt_result).unwrap_or_else(|e|alternate_error(e));
+    let source_frame=alt_obs.words[0];
+    let source_pages=continuity::range(source_frame,40,continuity::Role::Rw,lookup)
+        .unwrap_or_else(|_|alternate_error(alternate::Error::Frame));
+    log(Info,"alternate",format_args!("range name=bsp_frame start={:#x} end={:#x} pages={} role=rw old=ok target=ok",source_frame,source_frame+40,source_pages));
+    recovery::Slot::verify(recovery_ptr,&recovery_record).unwrap_or_else(|e|recovery_error(e));
+    if !alt_state.same_controls(transition_state())||final_regs!=continuity_registers()||
+        actual_cpu!=topology_cpu_quiet()||stack::check_guard().is_err(){alternate_error(alternate::Error::Controls);}
+    log(Info,"alternate",format_args!("audit=ok entry={:#x} return={:#x} original_rsp={:#x} restored_rsp={:#x} root={:#x} checksum={:#018x} guard=ok scrub=ok switched=true candidate_active=false",
+        alt_obs.words[2],alt_obs.words[3],source_frame,alt_obs.words[6],alt_obs.words[7],alt_context.checksum));
     log(Info,"continuity",format_args!("recovery pre_switch=retain-inherited post_switch=restore-inherited-root trampoline=linked-dry-run ap_quiescence=unverified guard_unmap=detached-only"));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
@@ -1873,11 +1946,11 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     asm!("mov {}, cr3",out(reg) final_cr3,options(nomem,nostack,preserves_flags));
     if final_cr3!=cr3{recovery_error(recovery::Error::Controls);}
     log(Info,"recovery",format_args!("retained=ok base={:#x} checksum={:#018x} marker={:#018x} after_pmm_heap=true root={:#x} armed=false active=false",
-        recovery_base,late_recovery.words[44],recovery::MARKER,final_cr3));
+        recovery_base,late_recovery.words[recovery::CHECKSUM],recovery::MARKER,final_cr3));
     recovery_stack::Storage::verify(recovery_stack_ptr).unwrap_or_else(|e|recovery_stack_error(e));
     log(Info,"recovery-stack",format_args!("retained=ok base={:#x} canary=ok usable_zero=true root={:#x} active=false",recovery_guard.base(),final_cr3));
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00084_READY\r\n");
+    serial(b"\r\nVEYRA_PART00085_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -2152,6 +2225,12 @@ fn continuity_error(e:continuity::Error)->! {
 fn guard_error(e:guard::Error)->! {
     log(Error,"guard",format_args!("rejected {:?}",e));
     serial(b"\r\nVEYRA_BOOT_ERROR STACK_GUARD_PLAN\r\n");
+    stop()
+}
+
+fn alternate_error(e:alternate::Error)->!{
+    log(Error,"alternate",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR ALTERNATE_STACK\r\n");
     stop()
 }
 

@@ -1,4 +1,4 @@
-//! Dedicated transition stack storage. Only data probes, never switch RSP.
+//! Dedicated transition stack storage and post-return frame verification.
 pub const BYTES:u64=64*1024;
 pub const PAGE:u64=4096;
 const WORDS:usize=(BYTES/8) as usize;
@@ -40,6 +40,19 @@ impl Storage{
         }
         Ok(())
     }
+    // After the audited assembly has restored the BSP RSP, inspect its
+    // real return/home-space frame and clear the only allowed writes.
+    pub unsafe fn finish_leaf(ptr:*mut Self,g:Geometry,ret:u64,sum:u64)->Result<[u64;5],Error>{
+        if g.base!=ptr as u64||g.top.checked_sub(g.base)!=Some(BYTES)||g.floor!=g.base+PAGE||
+            g.entry!=g.top-FRAME_BYTES{return Err(Error::Geometry);}
+        let p=ptr.cast::<u64>().add(WORDS-5);
+        let mut read=[0;5];
+        for (i,w) in read.iter_mut().enumerate(){*w=p.add(i).read_volatile();}
+        if read!=[ret,sum,0,0,0]{return Err(Error::Frame);}
+        for i in 0..5{p.add(i).write_volatile(0);}
+        Self::verify(ptr)?;
+        Ok(read)
+    }
     pub unsafe fn probe(ptr:*mut Self,g:Geometry)->Result<[u64;5],Error>{
         if g.base!=ptr as u64||g.top.checked_sub(g.base)!=Some(BYTES)||g.floor!=g.base+PAGE||
             g.entry!=g.top-FRAME_BYTES{return Err(Error::Geometry);}
@@ -66,6 +79,15 @@ mod tests{
         let mut s=Storage::new();let p=&mut s as *mut Storage;
         let g=Geometry::new(p as u64,p as u64+BYTES,0x30000).unwrap();
         unsafe{assert_eq!(Storage::initialize(p),Ok(()));assert_eq!(Storage::probe(p,g),Ok(MARKERS));assert_eq!(Storage::verify(p),Ok(()));}
+    }
+    #[test]fn finish_real_frame_shape(){
+        let mut s=Storage::new();let p=&mut s as *mut Storage;
+        let g=Geometry::new(p as u64,p as u64+BYTES,0x30000).unwrap();
+        unsafe{Storage::initialize(p).unwrap();let f=p.cast::<u64>().add(WORDS-5);
+            f.write_volatile(0x1234);f.add(1).write_volatile(0x5678);
+            f.add(4).write_volatile(1);assert_eq!(Storage::finish_leaf(p,g,0x1234,0x5678),Err(Error::Frame));
+            f.add(4).write_volatile(0);assert_eq!(Storage::finish_leaf(p,g,0x1234,0x5678),Ok([0x1234,0x5678,0,0,0]));
+            assert_eq!(Storage::verify(p),Ok(()));}
     }
     #[test]fn rejects_dirty_and_corrupt_guard(){
         let mut s=Storage::new();let p=&mut s as *mut Storage;

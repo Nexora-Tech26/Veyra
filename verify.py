@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00084_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00084_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00085_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00085_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00084_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00085_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00084_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00085_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+3384
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00084_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00085_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -1335,18 +1335,18 @@ page83=unique(r"\[recovery\] page base=(0x[0-9a-f]+) end=(0x[0-9a-f]+) bytes=(\d
 rbase,rend,rbytes,rpa,rleaf,rflags=map(lambda x:int(x,0),page83)
 assert (rbase,rend,rbytes,rpa,rflags)==(rb83,re83,4096,rb83,0x8000000000000003)
 assert rleaf in {row[2] for row in ram_ident if row[3]<=rb83<row[4]}
-rwords83=[int.from_bytes(b"VELIXRS1","little"),1,360,rb83,1,1,16,20]+adwords82+wanted82
-assert len(rwords83)==44
-rwords83.append(fnv64(struct.pack("<44Q",*rwords83)))
+rwords83=[int.from_bytes(b"VELIXRS2","little"),2,392,rb83,1,1,16,20]+adwords82+wanted82+[rs_base,rs_floor,rs_top,rs_top-40]
+assert len(rwords83)==48
+rwords83.append(fnv64(struct.pack("<48Q",*rwords83)))
 observed83=re.findall(r"\[recovery\] record index=(\d+) word=(0x[0-9a-f]+)",log)
-assert [int(i) for i,w in observed83]==list(range(45))
+assert [int(i) for i,w in observed83]==list(range(49))
 assert [int(w,16) for i,w in observed83]==rwords83
-marker83=int.from_bytes(b"VELIXRD1","little")
-published83=f"[recovery] published base={rb83:#x} generation=1 state=prepared bytes=360 words=45 checksum=0x{rwords83[44]:016x} marker=0x{marker83:016x} padding_words=466 zero_before=true readback=ok armed=false active=false"
+marker83=int.from_bytes(b"VELIXRD2","little")
+published83=f"[recovery] published base={rb83:#x} generation=1 state=prepared bytes=392 words=49 checksum=0x{rwords83[48]:016x} marker=0x{marker83:016x} padding_words=462 zero_before=true readback=ok armed=false active=false"
 excluded83=f"[recovery] pmm_exclusion=ok frame={rb83:#x} free=rejected counters=unchanged"
-retained83=f"[recovery] retained=ok base={rb83:#x} checksum=0x{rwords83[44]:016x} marker=0x{marker83:016x} after_pmm_heap=true root={cr3:#x} armed=false active=false"
+retained83=f"[recovery] retained=ok base={rb83:#x} checksum=0x{rwords83[48]:016x} marker=0x{marker83:016x} after_pmm_heap=true root={cr3:#x} armed=false active=false"
 assert log.count(published83)==log.count(excluded83)==log.count(retained83)==1
-assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00084_READY")
+assert log.index(decision82)<log.index("[recovery] page base=")<log.index(published83)<log.index("[pmm] regions=")<log.index(excluded83)<log.index("[pmm] allocated=2")<log.index("[heap] capacity=")<log.index(retained83)<log.index("VEYRA_PART00085_READY")
 assert "[recovery] inject" not in log
 
 
@@ -1377,5 +1377,46 @@ assert words==[0x564c585246524d31,0x1111111111111111,0x2222222222222222,0x333333
 rexclude=f"[recovery-stack] pmm_exclusion=ok frames=16 base={rs_base:#x} free=rejected counters=unchanged"
 rlate=f"[recovery-stack] retained=ok base={rs_base:#x} canary=ok usable_zero=true root={cr3:#x} active=false"
 assert all(log.count(v)==1 for v in (rpolicy,raudit,rexclude,rlate))
-assert log.index("[recovery-stack] inherited")<log.index(rpolicy)<log.index("[protection] plan=ok")<log.index("[recovery-stack] raw")<log.index(raudit)<log.index(expected_cont)<log.index("[recovery-stack] frame")<log.index("[trampoline] range name=code")<log.index(rexclude)<log.index("[heap] capacity=")<log.index(rlate)<log.index("VEYRA_PART00084_READY")
+assert log.index("[recovery-stack] inherited")<log.index(rpolicy)<log.index("[protection] plan=ok")<log.index("[recovery-stack] raw")<log.index(raudit)<log.index(expected_cont)<log.index("[recovery-stack] frame")<log.index("[trampoline] range name=code")<log.index(rexclude)<log.index("[heap] capacity=")<log.index(rlate)<log.index("VEYRA_PART00085_READY")
 assert "[recovery-stack] inject" not in log
+
+# Verify the actual bounded alternate-stack wrapper and leaf from the
+# linked EFI bytes, independently of the guest's observations.
+astart,aend,aleaf,aret,abytes,ahash=map(lambda x:int(x,0),unique(r"\[alternate\] code start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) leaf=(0x[0-9a-f]+) return=(0x[0-9a-f]+) bytes=(\d+) hash=(0x[0-9a-f]+) abi=win64"))
+assert (aend-astart,aleaf-astart,aret-astart,abytes)==(131,86,63,131)
+alt_code=[]
+for i in range(section_count):
+    _,v,r,raw,ptr,*_=struct.unpack_from("<8sIIIIIIHHI",efi,opt+optn+i*40)
+    if r<=astart-ib<aend-ib<=r+min(v,raw):
+        alt_code.append(efi[ptr+astart-ib-r:ptr+aend-ib-r])
+assert len(alt_code)==1
+alt_expected=bytes.fromhex("4989e24c89120f20d848894208483b416075409c5848894248a90073060075330f20e0480fbae01772294c3b817001000075204c89c44883ec20e8170000004c89d4488962300f20d848894238b801000000c331c0c348896210488b042448894218488b8180010000488942204889442408488b442408488942400f20d848894228c3")
+# LLVM and GNU can choose equivalent encodings for register copies/XOR.
+allowed={alt_expected}
+for a,b in [("4989e2","4c8bd4"),("4c89c4","498be0"),("4c89d4","498be2"),("31c0","33c0")]:
+    allowed|={c.replace(bytes.fromhex(a),bytes.fromhex(b)) for c in allowed}
+assert alt_code[0] in allowed and fnv64(alt_code[0])==ahash
+a_rec,a_obs,a_top,a_sum=map(lambda x:int(x,16),unique(r"\[alternate\] pre record=(0x[0-9a-f]+) observation=(0x[0-9a-f]+) top=(0x[0-9a-f]+) checksum=(0x[0-9a-f]+)"))
+assert (a_rec,a_top,a_sum)==(rb83,rs_top,rwords83[48])
+samples=re.findall(r"\[alternate\] sample index=(\d+) word=(0x[0-9a-f]+)",log)
+assert [int(i) for i,w in samples]==list(range(10))
+aw=[int(w,16) for i,w in samples]
+a_old,a_pre,a_entry,a_return,a_checksum,a_leaf_cr3,a_restored,a_post,a_shadow,a_flags=aw
+assert aw==[a_old,cr3,rs_top-40,aret,rwords83[48],cr3,a_old,cr3,rwords83[48],a_flags]
+assert a_flags&0x67300==0 and a_flags&2 and s4&(1<<23)==0
+assert a_old%16==8 and a_obs%16==0
+for a,z in [(a_old,a_old+40),(a_obs,a_obs+80)]:assert sbase+4096+16384<=a<z<=stop
+assert a_old+40<=a_obs or a_obs+80<=a_old
+a_result,a_before,a_after,a_root=map(lambda x:int(x,0),unique(r"\[alternate\] returned result=(\d+) bsp_before=(0x[0-9a-f]+) bsp_after=(0x[0-9a-f]+) root=(0x[0-9a-f]+)"))
+assert a_result==1 and a_before==a_after and a_root==cr3 and sbase+4096<=a_before<stop and a_before%16==0
+aframe=unique(r"\[alternate\] frame entry=(0x[0-9a-f]+) words=(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+) scrub=ok")
+assert [int(x,16) for x in aframe]==[rs_top-40,aret,rwords83[48],0,0,0]
+aranges=re.findall(r"\[alternate\] range name=(\w+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) pages=(\d+) role=(rx|rw) old=ok target=ok",log)
+wanted_alt=[("code",astart,aend,"rx"),("record",rb83,rb83+4096,"rw"),("observation",a_obs,a_obs+80,"rw"),("frame",rs_top-40,rs_top,"rw"),("bsp_frame",a_old,a_old+40,"rw")]
+assert len(aranges)==len(wanted_alt)
+for (name,a,z,n,role),want in zip(aranges,wanted_alt):
+    a,z,n=int(a,16),int(z,16),int(n)
+    assert (name,a,z,role)==want and n==check_live_range(a,z,role)
+aaudit=f"[alternate] audit=ok entry={rs_top-40:#x} return={aret:#x} original_rsp={a_old:#x} restored_rsp={a_old:#x} root={cr3:#x} checksum={rwords83[48]:#018x} guard=ok scrub=ok switched=true candidate_active=false"
+assert log.count(aaudit)==1 and "[alternate] inject" not in log and "[alternate] not_switched" not in log
+assert log.index(published83)<log.index("[alternate] pre")<log.index("[alternate] sample")<log.index("[alternate] returned")<log.index("[alternate] frame")<log.index(aaudit)<log.index("[continuity] recovery")<log.index("[pmm] regions=")

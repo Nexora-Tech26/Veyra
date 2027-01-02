@@ -76,3 +76,7 @@ test-recovery-padding = []
 test-recovery-stack-guard = []
 test-recovery-stack-top = []
 test-recovery-stack-canary = []
+
+test-recovery-geometry = []
+test-alternate-top = []
+test-alternate-observation = []
