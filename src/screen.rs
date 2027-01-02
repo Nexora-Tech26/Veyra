@@ -388,7 +388,7 @@ impl Screen {
         let (x,y,s) = self.boot_origin();
         self.rect(x,y,288*s,28*s,0x17263b);
         self.line(x+6*s,y+3*s,2*s,WHITE,format_args!("Veyra"));
-        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00075"));
+        self.line(x+6*s,y+19*s,s,DIM,format_args!("Velix / AMD64 UEFI / 00076"));
         let (bg,fg,label) = match status {
             "ready" => (0x203f39,MINT,"BOOT READY"),
             "degraded" => (0x493717,0xffcf78,"CHECK WARNINGS"),
@@ -514,7 +514,7 @@ impl Screen {
         let y = (self.h - 150 * s) / 2;
         self.rect(0, 0, self.w, self.h, 0x170f1c);
         self.rect(x, y, 24 * s, 3 * s, 0xff727c);
-        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00075"));
+        self.line(x, y + 12 * s, s, DIM, format_args!("Velix / 00076"));
         self.line(x, y + 30 * s, 2 * s, WHITE, format_args!("{}", title));
         self.text(x, y + 65 * s, s, 0xff727c, 2, reason);
         self.text(x, y + 84 * s, s, WHITE, 2, location);

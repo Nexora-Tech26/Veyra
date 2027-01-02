@@ -16,6 +16,7 @@ mod fbmap;
 mod mtrr;
 mod alias;
 mod ramcache;
+mod transition;
 static HANDOFF: entry::Storage<{boot::HANDOFF_SIZE}> = entry::Storage::new();
 mod acpi;
 mod init;
@@ -1170,6 +1171,61 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
     log(Info,"ram-cache",format_args!("preflight=checked image_pages={} present={} gaps={} inherited_wb={} inherited_other={} inherited_unknown={} identity_selector_conflict={} target_wb={} target_other={} target_unknown={} arena_pages={} arena_wb={} walk_wb={} ram_blocked={} framebuffer_blocked={} cache_blocked={} cr3_before={:#x} cr3_after={:#x} active=false",
         ram.pages,ram.present,ram.absent,ram.inherited_wb,ram.inherited_other,ram.inherited_unknown,ram.selector_conflicts,ram.target_wb,ram.target_other,ram.target_unknown,
         ram.arena_pages,ram.arena_wb,ram.walk_wb,ram_blocked,fb_blocked,ram_blocked||fb_blocked,cr3,ram_after));
+    // Architectural state and complete unique-table census. No write to
+    // CR0/CR3/CR4, EFER, TLB or inherited PTEs is performed by this stage.
+    let actual=transition_state();
+    let max_basic=core::arch::x86_64::__cpuid(0).eax;
+    let (ebx7,ecx7)=if max_basic>=7{
+        let r=core::arch::x86_64::__cpuid_count(7,0);(r.ebx,r.ecx)
+    }else{(0,0)};
+    let caps=transition::Caps{edx:features.edx,ecx:features.ecx,ebx7,ecx7,ext_edx:nx_edx,width:format.bits()};
+    log(Info,"transition",format_args!("caps max_basic={:#x} edx1={:#x} ecx1={:#x} ebx7={:#x} ecx7={:#x} ext_edx={:#x} width={} invpcid={}",
+        max_basic,caps.edx,caps.ecx,caps.ebx7,caps.ecx7,caps.ext_edx,caps.width,caps.ebx7&(1<<10)!=0));
+    if (actual.cr0,actual.cr3,actual.cr4,actual.efer,actual.cs)!=(cr0,cr3,cr4,efer,cs){transition_error(transition::Error::Changed);}
+    let mut view=actual;
+    if cfg!(feature="test-transition-pge"){view.cr4|=1<<7;}
+    if cfg!(feature="test-transition-pcid"){view.cr4|=1<<17;}
+    log(Info,"transition",format_args!("state cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} view_cr4={:#x} depth={} target={:#x}",
+        actual.cr0,actual.cr3,actual.cr4,actual.efer,actual.flags,actual.cs,view.cr4,depth,candidate_root));
+    let mut injected=false;
+    let gs=transition::census(format.bits(),depth,hierarchy.frames().iter().map(|f|(f.base,f.level)),
+        |base,level|hierarchy.level(base)==Some(level),
+        |addr,level|{
+            let w=core::ptr::read_volatile(addr as *const u64);
+            if cfg!(feature="test-transition-pge")&&!injected&&w&1!=0&&
+                (level==1||(level<=3&&w&128!=0)){
+                let size=1u64<<(12+9*(level-1));
+                let pa=(w&format.address_mask())&!(size-1);
+                if header>=pa&&header-pa<size{
+                    injected=true;
+                    log(Info,"transition",format_args!("inject slot={:#x} level={} original={:#x} word={:#x}",addr,level,w,w|256));
+                    return Some(w|256);
+                }
+            }
+            Some(w)
+        },|base,level,t|{
+            log(Info,"transition",format_args!("table base={:#x} level={} absent={} links={} leaf4k={} leaf2m={} leaf1g={} global4k={} global2m={} global1g={} ignored_link_g={}",
+                base,level,t.absent,t.links,t.leaf4k,t.leaf2m,t.leaf1g,t.g4k,t.g2m,t.g1g,t.ignored_link_g));
+        }).unwrap_or_else(|e|transition_error(e));
+    if (gs.tables,gs.slots,gs.absent,gs.links,gs.leaf4k,gs.leaf2m,gs.leaf1g)!=
+       (full_count as u64,hs.slots,hs.absent,hs.links,hs.leaf4k,hs.leaf2m,hs.leaf1g)||
+       (cfg!(feature="test-transition-pge")&&!injected){transition_error(transition::Error::Counts);}
+    let mut candidate_globals=0;
+    for frame in 0..arena::CAPACITY{for slot in 0..512{
+        if fresh.backing().read_word(frame,slot)&256!=0{candidate_globals+=1;}
+    }}
+    log(Info,"transition",format_args!("globals tables={} slots={} absent={} links={} leaf4k={} leaf2m={} leaf1g={} global4k={} global2m={} global1g={} ignored_link_g={} global_pages={} candidate_globals={}",
+        gs.tables,gs.slots,gs.absent,gs.links,gs.leaf4k,gs.leaf2m,gs.leaf1g,gs.g4k,gs.g2m,gs.g1g,gs.ignored_link_g,gs.global_pages(),candidate_globals));
+    let plan=transition::plan(caps,view,depth,candidate_root,ram_blocked||fb_blocked,candidate_globals);
+    log(Info,"transition",format_args!("plan blockers={:#x} steps={} pge={} pcide={} pcid_tag={} wp={} nxe={} cache_blocked={} bsp_only=true planned_only=true active=false",
+        plan.blockers,plan.actions().len(),view.cr4&(1<<7)!=0,view.cr4&(1<<17)!=0,
+        if view.cr4&(1<<17)!=0{view.cr3&0xfff}else{0},view.cr0&(1<<16)!=0,view.efer&(1<<11)!=0,ram_blocked||fb_blocked));
+    for (i,step) in plan.actions().iter().enumerate(){let (op,value)=step.data();
+        log(Info,"transition",format_args!("step index={} op={} value={:#x}",i,op,value));}
+    let after=transition_state();
+    if !actual.same_controls(after){transition_error(transition::Error::Changed);}
+    log(Info,"transition",format_args!("unchanged cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} flags={:#x} cs={:#x} control_mask={:#x} active=false",
+        after.cr0,after.cr3,after.cr4,after.efer,after.flags,after.cs,transition::CONTROL_FLAGS));
     core::mem::drop(fresh);
     let regions = memory.plan.regions();
     let pages: u64 = regions.iter().map(|r| (r.end - r.start) / 4096).sum();
@@ -1383,7 +1439,7 @@ pub unsafe extern "win64" fn velix_entry(address: u64, size: u64, version: u64) 
         kernel_stack_error(e)
     }
     log(Info,"stack",format_args!("final_rsp={:#x} guard=ok aligned=true",final_rsp));
-    serial(b"\r\nVEYRA_PART00075_READY\r\n");
+    serial(b"\r\nVEYRA_PART00076_READY\r\n");
     log(Info, "kernel", format_args!("Boot test complete"));
     serial(b"\r\nVEYRA_KERNEL_BOOT_OK\r\n");
     stop()
@@ -1615,4 +1671,23 @@ unsafe fn monotonic_init(){
     }else{
         log(Warn,"monotonic",format_args!("source=raw-tsc frequency unavailable; nanoseconds disabled"));
     }
+}
+
+
+unsafe fn transition_state()->transition::State{
+    let (cr0,cr3,cr4,flags):(u64,u64,u64,u64);
+    let cs:u16;
+    let (lo,hi):(u32,u32);
+    asm!("mov {}, cr0",out(reg) cr0,options(nomem,nostack,preserves_flags));
+    asm!("mov {}, cr3",out(reg) cr3,options(nomem,nostack,preserves_flags));
+    asm!("mov {}, cr4",out(reg) cr4,options(nomem,nostack,preserves_flags));
+    asm!("rdmsr",in("ecx") 0xc0000080u32,out("eax") lo,out("edx") hi,options(nomem,nostack,preserves_flags));
+    asm!("pushfq","pop {}",out(reg) flags,options(preserves_flags));
+    asm!("mov {0:x}, cs",out(reg) cs,options(nomem,nostack,preserves_flags));
+    transition::State{cr0,cr3,cr4,efer:(hi as u64)<<32|lo as u64,flags,cs}
+}
+fn transition_error(e:transition::Error)->!{
+    log(Error,"transition",format_args!("rejected {:?}",e));
+    serial(b"\r\nVEYRA_BOOT_ERROR TRANSITION_PREFLIGHT\r\n");
+    stop()
 }

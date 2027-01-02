@@ -15,6 +15,7 @@ jobs:
       - run: rustc --edition 2021 --test src/acpi.rs -o /tmp/acpi-tests && /tmp/acpi-tests
       - run: rustc --edition 2021 --test src/init.rs -o /tmp/init-tests && /tmp/init-tests
       - run: rustc --edition 2021 --test src/heap.rs -o /tmp/heap-tests && /tmp/heap-tests
+      - run: rustc --edition 2021 --test src/transition.rs -o /tmp/transition-tests && /tmp/transition-tests
       - run: rustc --edition 2021 --test src/ramcache.rs -o /tmp/ramcache-tests && /tmp/ramcache-tests
       - run: rustc --edition 2021 --test src/alias.rs -o /tmp/alias-tests && /tmp/alias-tests
       - run: rustc --edition 2021 --test src/paging.rs -o /tmp/paging && /tmp/paging
@@ -89,15 +90,17 @@ jobs:
       - run: ./boot.sh --test-combined-missing
       - run: ./boot.sh --test-cache-alias
       - run: ./boot.sh --test-ram-cache-alias
+      - run: ./boot.sh --test-transition-pge
+      - run: ./boot.sh --test-transition-pcid
       - run: ./boot.sh --test-panic
       - run: ./boot.sh --test-ud
       - run: ./boot.sh --test-bp
       - uses: actions/upload-artifact@v6
         with:
-          name: Veyra-Part00075-AMD64
+          name: Veyra-Part00076-AMD64
           if-no-files-found: error
           path: |
-            out/Veyra-Part00075-AMD64.iso
+            out/Veyra-Part00076-AMD64.iso
             out/SHA256SUMS
             out/*.EFI
             out/serial.log
@@ -150,6 +153,8 @@ jobs:
             out/combined-missing-rejected.log
             out/cache-alias.log
             out/ram-cache-alias.log
+            out/transition-pge.log
+            out/transition-pcid.log
             out/panic.*
             out/ud.*
             out/bp.*

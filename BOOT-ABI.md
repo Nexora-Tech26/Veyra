@@ -423,3 +423,8 @@ Wire ABI remains v5 (272 bytes). Read each bounded virtual path through the prev
 ## Part 00075 — kernel RAM and page-walk cache preflight
 
 Wire ABI remains v5 (272 bytes). Audit complete image identity mappings and the exact detached present leaves for conservative WB/selector-zero compatibility; account for candidate gaps without claiming they are mapped. Resolve each arena page's MTRR type separately from its ordinary leaf PAT and require cache controls and strict zero-cache-bit candidate root/links. The independent all-path inherited overlap scan includes additional virtual aliases and the arena subset. Report RAM, framebuffer and aggregate cache blockers. No activation or hardware cache-control changes; AP, global TLB and transition sequencing remain outstanding.
+
+
+## Part 00076 — CPU transition prerequisites
+
+Wire ABI remains v5 (272 bytes). Audit live BSP control registers, CPU capabilities, all unique inherited table frames and detached arena global bits. The descriptive TLB sequence is valid only for a non-PCID context with confirmed controls and cache gates; with PGE active, clearing it precedes the proposed CR3 load and restoring the original CR4. Active PCID is deferred even if INVPCID is supported. Actual TLB contents, AP quiescence, live execution continuity and safe recovery are not proven. No CR, EFER, PTE or TLB mutation.

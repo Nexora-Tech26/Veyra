@@ -81,8 +81,8 @@ assert len(summary) == 1, "missing or duplicate subsystem report"
 assert log.index("Framebuffer ready") < log.index("[init] stages=") < log.index("[kernel] Boot test complete")
 assert log.index("PIC masks master=") < log.index("RTC valid")
 
-assert log.splitlines().count("VEYRA_PART00075_READY") == 1
-assert log.index("[init] stages=") < log.index("VEYRA_PART00075_READY") < log.index("[kernel] Boot test complete")
+assert log.splitlines().count("VEYRA_PART00076_READY") == 1
+assert log.index("[init] stages=") < log.index("VEYRA_PART00076_READY") < log.index("[kernel] Boot test complete")
 assert im.getpixel((x+180*s,y+5*s)) == (32,63,57)
 for top in (53,78,103,128):
     assert im.getpixel((x+146*s,y+top*s)) == (148,187,255)
@@ -188,7 +188,7 @@ assert list(footer.getdata()).count((167,186,212)) > 20*s*s
 # Progress is driven by the same state machine as timing; no skipped stages.
 progress = re.findall(r"\[progress\] completed=(\d+)/7 stage=(\w+)", log)
 assert progress == list(zip(map(str,range(8)),["Start","Faults","Platform","Map","Frames","Heap","Verified","Display"])), progress
-assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00075_READY")
+assert log.index("[progress] completed=6/7") < log.index("Framebuffer ready") < log.index("[progress] completed=7/7") < log.index("VEYRA_PART00076_READY")
 assert im.getpixel((x,y+172*s)) == (87,230,191)
 assert im.getpixel((x+288*s-1,y+174*s-1)) == (87,230,191)
 
@@ -205,7 +205,7 @@ assert log.index("[handoff] map_preflight=ok") < log.index("BootInfo v2") < log.
 # the actual UEFI attempt and remaining physical frame count.
 startup = re.findall(r"\[startup\] milestone=2 status=ready stages=7/7 memory=true mappings=2/2 pic_masked=true display=true exit_attempt=([123]) free_pages=(\d+)",log)
 assert startup == [(attempt,str(remaining))],startup
-assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00075_READY")
+assert log.index("[init] stages=") < log.index("[startup] milestone=2") < log.index("VEYRA_PART00076_READY")
 for i in range(7):
     px=x+(5+40*i)*s
     assert im.getpixel((px,y+46*s)) == (87,230,191),i
@@ -269,7 +269,7 @@ assert top<=packet_addr or base>=packet_addr+272
 assert top<=map_start or base>=map_start+int(capacity)
 assert "[stack] identity_pages=64/64 retained=true" in log
 assert log.index("[entry] published") < log.index("[stack] switch") < log.index("[stack] kernel_rsp") < log.index("[entry] entry_wire=ok")
-assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00075_READY")
+assert log.index("[stack] identity_pages=64/64") < log.index("[pmm] allocated=2") < log.index("[stack] final_rsp") < log.index("VEYRA_PART00076_READY")
 
 # All live boot objects must be individually retained and mutually disjoint.
 # Cross-check the registered sizes and addresses with existing runtime logs.
@@ -948,3 +948,65 @@ assert log.index("[alias] scan=ok") < log.index("[ram-cache] controls") < log.in
 # RAM gate (framebuffer gate remains independently validated).
 assert old_wb==np and target_wb==encoded_present and arena_wb==walk_wb==64 and sel_conf==0
 assert ram_block==(os.getenv("VEYRA_TEST_MODE")=="ram-cache-alias")
+
+# CPU transition preflight: independent blocker calculation, per-frame global
+# census totals and proposed values. Neither a plan nor a G bit proves TLB residency.
+def unique(pattern):
+    rows=re.findall(pattern,log)
+    assert len(rows)==1,pattern
+    return rows[0]
+mb,d1,c1,b7,c7,xe,tw,inv=unique(r"\[transition\] caps max_basic=(0x[0-9a-f]+) edx1=(0x[0-9a-f]+) ecx1=(0x[0-9a-f]+) ebx7=(0x[0-9a-f]+) ecx7=(0x[0-9a-f]+) ext_edx=(0x[0-9a-f]+) width=(\d+) invpcid=(true|false)")
+mb,d1,c1,b7,c7,xe,tw=(int(x,0) for x in (mb,d1,c1,b7,c7,xe,tw))
+assert tw==width and (mb>=7 or b7==c7==0) and (inv=="true")==bool(b7&1024)
+state=unique(r"\[transition\] state cr0=(0x[0-9a-f]+) cr3=(0x[0-9a-f]+) cr4=(0x[0-9a-f]+) efer=(0x[0-9a-f]+) flags=(0x[0-9a-f]+) cs=(0x[0-9a-f]+) view_cr4=(0x[0-9a-f]+) depth=(\d+) target=(0x[0-9a-f]+)")
+s0,s3,s4,se,sf,scs,view,td,tr=map(lambda x:int(x,0),state)
+mode=os.getenv("VEYRA_TEST_MODE")
+assert (s0,s3,s4,se,td,tr)==(cr0,cr3,cr4,efer,hl,ab)
+assert view==s4|(128 if mode=="transition-pge" else 1<<17 if mode=="transition-pcid" else 0)
+grows=re.findall(r"\[transition\] table base=(0x[0-9a-f]+) level=(\d+) absent=(\d+) links=(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) global4k=(\d+) global2m=(\d+) global1g=(\d+) ignored_link_g=(\d+)",log)
+assert len(grows)==hf
+gsums=[0]*9
+for row,old in zip(grows,hier_rows):
+    base,lev,aa,ll,l4,l2,l1,g4,g2,g1,ig=map(lambda x:int(x,0),row)
+    assert base==int(old[0],16) and lev==int(old[2])
+    assert aa+ll+l4+l2+l1==512 and g4<=l4 and g2<=l2 and g1<=l1 and ig<=ll
+    assert (not l4 or lev==1) and (not l2 or lev==2) and (not l1 or lev==3) and (not ll or lev>1)
+    for i,x in enumerate((aa,ll,l4,l2,l1,g4,g2,g1,ig)):gsums[i]+=x
+gall=unique(r"\[transition\] globals tables=(\d+) slots=(\d+) absent=(\d+) links=(\d+) leaf4k=(\d+) leaf2m=(\d+) leaf1g=(\d+) global4k=(\d+) global2m=(\d+) global1g=(\d+) ignored_link_g=(\d+) global_pages=(\d+) candidate_globals=(\d+)")
+gt,gs,ga,gl,g4n,g2n,g1n,gg4,gg2,gg1,gi,gp,cg=map(int,gall)
+assert gt==hf and gs==hf*512 and (ga,gl,g4n,g2n,g1n)==(absent,hf-1+shared,h4,h2,h1)
+assert gsums==[ga,gl,g4n,g2n,g1n,gg4,gg2,gg1,gi] and gp==gg4+512*gg2+262144*gg1 and cg==0
+injs=re.findall(r"\[transition\] inject slot=(0x[0-9a-f]+) level=(\d+) original=(0x[0-9a-f]+) word=(0x[0-9a-f]+)",log)
+if mode=="transition-pge":
+    assert len(injs)==1 and gg4+gg2+gg1>=1
+    slot,lev,old,new=map(lambda x:int(x,0),injs[0])
+    assert old&1 and new==old|256 and (lev==1 or lev in (2,3) and old&128)
+    assert (slot&~4095,int(lev)) in {(int(a,16),int(l)) for a,k,l in hier_rows}
+    sz=1<<(12+9*(lev-1));pa=(old&0x000ffffffffff000)&~(sz-1)
+    assert pa<=ib<pa+sz
+else:assert not injs
+mask=(1<<8)|(1<<9)|(3<<12)|(1<<14)|(1<<17)|(1<<18)
+pge=bool(view&128);pcide=bool(view&(1<<17));five=bool(view&(1<<12))
+b=0
+if s0&0x80000001!=0x80000001 or not view&32 or se&0x500!=0x500 or d1&0x60!=0x60 or not xe&(1<<29) or scs&3 or td!=(5 if five else 4):b|=1
+if not s0&(1<<16) or not se&(1<<11) or not xe&(1<<20) or view&((1<<22)|(1<<23)|(1<<24)):b|=2
+if sf&mask or not sf&2:b|=4
+if pcide:b|=8
+if pge and not d1&(1<<13) or pcide and not c1&(1<<17) or five and not c7&(1<<16):b|=16
+am=((1<<tw)-1)&0x000ffffffffff000
+if not s3&am or s3&~(am|(0xfff if pcide else 0x18)) or not pcide and s3&0x18 or not tr or tr&~am or tr==s3&am:b|=32
+if ram_block or blocked or s0&((1<<29)|(1<<30)):b|=64
+if cg:b|=128
+actions=[] if b else ([("clear-pge",view&~128),("load-cr3",tr),("restore-pge",view)] if pge else [("load-cr3",tr)])
+def tbool(v):return str(bool(v)).lower()
+expected_plan=f"[transition] plan blockers={b:#x} steps={len(actions)} pge={tbool(pge)} pcide={tbool(pcide)} pcid_tag={s3&0xfff if pcide else 0} wp={tbool(s0&(1<<16))} nxe={tbool(se&(1<<11))} cache_blocked={tbool(ram_block or blocked)} bsp_only=true planned_only=true active=false"
+assert log.count(expected_plan)==1
+steps=re.findall(r"\[transition\] step index=(\d+) op=([a-z0-9-]+) value=(0x[0-9a-f]+)",log)
+assert [(int(i),op,int(v,16)) for i,op,v in steps]==[(i,op,v) for i,(op,v) in enumerate(actions)]
+if mode=="transition-pge":assert b==0 and len(actions)==3
+if mode=="transition-pcid":assert b&8 and not actions
+if mode in ("cache-alias","ram-cache-alias"):assert b&64 and not actions
+after=unique(r"\[transition\] unchanged cr0=(0x[0-9a-f]+) cr3=(0x[0-9a-f]+) cr4=(0x[0-9a-f]+) efer=(0x[0-9a-f]+) flags=(0x[0-9a-f]+) cs=(0x[0-9a-f]+) control_mask=(0x[0-9a-f]+) active=false")
+a0,a3,a4,ae,af,acs,amask=map(lambda x:int(x,16),after)
+assert (a0,a3,a4,ae,acs,amask)==(s0,s3,s4,se,scs,mask) and (sf^af)&mask==0
+assert log.index("[ram-cache] preflight=checked")<log.index("[transition] caps")<log.index("[transition] globals")<log.index(expected_plan)<log.index("[transition] unchanged")<log.index("[pmm] regions=")
